@@ -1,0 +1,2142 @@
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..2410061
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,4 @@
++__pycache__/
++*.py[cod]
++*.dtbo
++.venv/
+diff --git a/CALCULATIONS.md b/CALCULATIONS.md
+new file mode 100644
+index 0000000..5772a85
+--- /dev/null
++++ b/CALCULATIONS.md
+@@ -0,0 +1,174 @@
++# Front-drive calculations and assumptions
++
++## Known versus unmeasured
++
++Known: total mass **approximately 1.1 kg**, two front motors, two independent
++forward-only ESCs, fixed passive rear wheels. The software retains the original
++1000 KV motor / 3S LiPo configuration; confirm it matches the installed hardware.
++
++Still needed: front track width, wheel radius, wheelbase, reduction ratio,
++front/rear axle weights, centre-of-mass height, tyre/surface behaviour and actual
++motor RPM/current/torque under load. No values are silently invented for these.
++The `None` geometry fields in `config.py` are intentional.
++
++## 1. Differential command mixer
++
++Let `u` be the base forward throttle fraction, `s` the stick request (-1 left,
+++1 right), `g = 0.60` the initial differential gain, and `tL`, `tR` motor trims:
++
++```text
++rawL = u × (1 + g × s) × tL
++rawR = u × (1 − g × s) × tR
++scale = min(1, cap / max(rawL, rawR))   [when either raw command is nonzero]
++L = scale × rawL
++R = scale × rawR
++```
++
++This keeps the requested ratio when the outer motor reaches the cap, unlike
++clipping each motor independently. It also prevents trim exceeding the cap.
++The gain is dimensionless: multiplying it by vehicle mass would be unjustified.
++
++Example at `u = cap`, unit trims and full right stick:
++
++- Raw commands are `1.6 × cap` and `0.4 × cap`.
++- Common scale is `1 / 1.6`.
++- Final commands are `L = cap`, `R = 0.25 × cap`.
++- Full left swaps the commands. No command is negative.
++
++These are **ESC throttle fractions**, not wheel speeds or guaranteed torque.
++ESC minimum-command deadband and motor startup thresholds break the ideal ratio
++near zero. Equal throttle also need not produce equal RPM on the ground.
++
++## 2. The 3000 / 6000 / 9000 presets
++
++For the retained configuration, fully charged nominal no-load motor speed is:
++
++```text
++1000 rpm/V × 3 cells × 4.2 V/cell = 12,600 rpm
++cap = clamp(preset × RPM_CALIBRATION / 12,600, 0, 1)
++```
++
++| Preset label (estimated motor rpm) | Throttle cap with calibration = 1 |
++|---:|---:|
++| 3000 | 0.238095 = 23.81% |
++| 6000 | 0.476190 = 47.62% |
++| 9000 | 0.714286 = 71.43% |
++
++The old 11.1 V denominator ignored that a standard 3S LiPo reaches 12.6 V when
++fully charged. Using 12.6 V avoids that particular underestimate, but does **not**
++make these true speed limits: PWM input, ESC control strategy, battery sag,
++back-EMF, gearing and load determine the actual speed. KV is a no-load constant,
++not an ESC calibration curve. Use wheel/motor feedback for a real RPM controller.
++
++For **measured** motor speed `n` in rpm, motor-to-wheel reduction `G`, and loaded
++wheel radius `r` in metres:
++
++```text
++wheel rpm = n / G
++wheel rim speed = (2πr / 60) × (n / G)    [m/s]
++```
++
++This rim speed is vehicle longitudinal speed only when longitudinal slip is
++negligible. The code does not convert PWM commands into measured vehicle speed.
++
++## 3. Ideal turning geometry — reference, not a promise for this chassis
++
++For track width `b` in metres and actual left/right wheel velocities `vL`, `vR`,
++the ideal no-slip differential model at the driven-axle midpoint is:
++
++```text
++v = (vL + vR) / 2                       [m/s]
++ω = (vR − vL) / b                       [rad/s, positive LEFT]
++vL = v − ωb/2
++vR = v + ωb/2
++R = v / ω = b(vL + vR) / [2(vR − vL)]   [m, signed; infinite when straight]
++```
++
++For a hypothetical actual speed ratio `vL:vR = 4:1`, `R = −5b/6`: right turn.
++This ratio is an example, not evidence that a 4:1 PWM ratio creates it. An inner
++wheel that is actually stationary gives `|R| = b/2`; setting its ESC to zero does
++not ensure that it is stationary, especially with a coasting ESC. A true spin
++at the axle midpoint requires opposite wheel velocities, which this forward-only
++interface cannot command.
++
++### Why fixed rear wheels invalidate a no-slip prediction
++
++Let the rear axle be a distance `l` behind the front axle. If the front-axle
++midpoint has zero lateral velocity, a rigid chassis rotating at `ω` gives the
++rear axle lateral velocity `−ωl`. Requiring both fixed axles to have zero lateral
++velocity gives `ωl = 0`. With nonzero wheelbase, a no-slip turn is impossible.
++Therefore at least some tyres must scrub sideways. Actual turning depends on
++the slip at both axles, contact forces, load distribution and the surface.
++
++The simple equations are useful references for checking signs and units, but
++cannot establish the actual radius or gyro response of this car. A caster/omni
++rear support would change the mechanical constraint; it is not assumed here.
++
++## 4. Where the 1.1 kg mass enters
++
++Using standard gravity `g₀ = 9.80665 m/s²`:
++
++```text
++Weight W = mg₀ = 1.1 × 9.80665 = 10.787315 N ≈ 10.79 N
++```
++
++For straight-line forward acceleration `a`, rolling-resistance coefficient
++`Crr`, and an uphill slope `θ`:
++
++```text
++Total traction F = ma + Crr × mg₀ cos(θ) + mg₀ sin(θ)   [N]
++Wheel torque EACH = Fr / 2                            [N·m]
++Motor torque EACH = Fr / (2Gη)                        [N·m]
++```
++
++This assumes equal force sharing by the two motors, a common wheel radius and
++gear ratio, and drivetrain efficiency `η`. It omits aero drag, rotating inertia
++and turning scrub. At **1 m/s²** on an ideal level surface with all resistance
++omitted, `F = 1.1 N`, or **0.55 N per driven wheel**. That is an illustrative
++acceleration, not a claim about the car's actual acceleration.
++
++Illustrative dimensions ONLY, used in tests: `r = 0.03 m`, `G = 10`, `η = 0.8`:
++
++```text
++Wheel torque EACH = 1.1 × 0.03 / 2 = 0.0165 N·m
++Motor torque EACH = 0.0165 / (10 × 0.8) = 0.0020625 N·m
++```
++
++Do not use these example dimensions for motor sizing without measuring the car.
++
++For front-only propulsion, grip is limited by **front axle load**, not total
++weight. A rough straight-line upper bound is `Ffront ≤ μ × Nfront`; actual
++turning consumes part of that tyre-force capacity and acceleration transfers
++load away from the front axle. We do not know `μ` or `Nfront`.
++
++With longitudinal wheel forces `FL` and `FR`, applied drive yaw moment is:
++
++```text
++Mz_drive = (FR − FL) × b/2    [N·m, positive LEFT]
++```
++
++Actual yaw dynamics also require yaw inertia and tyre scrub moments:
++`Iz × angular_acceleration = Mz_drive + other_signed_moments`.
++Neither `Iz` nor rear scrub can be derived from 1.1 kg alone. A2212/SimonK torque,
++startup reliability under wheel load and current/temperature require actual
++hardware testing. Lowering power to one wheel changes applied drive torque; it
++does not necessarily actively slow that wheel.
++
++## 5. Verification
++
++`python3 test_logic.py` checks steering signs, ratio preservation at saturation,
++trim, caps after preset changes, zero-drive override, reconnect rearm, invalid
++inputs, gyro sign, partial output failures and a mocked main-loop drive sequence.
++It also tests the equations above with explicit numerical reference cases.
++`python3 physics.py` reports the known mass/weight and refuses to invent geometry.
++Tests use no Raspberry Pi or motors and do not establish real-world performance.
++
++## Reference material
++
++- [WPILib: Differential Drive Kinematics](https://docs.wpilib.org/en/stable/docs/software/kinematics-and-odometry/differential-drive-kinematics.html)
++  — conversion between chassis velocity/yaw and left/right wheel velocities;
++  track width uses metres.
++- [Lynch & Park, Modern Robotics §13.3.1](https://modernrobotics.northwestern.edu/nu-gm-book-resource/13-3-1-modeling-of-nonholonomic-wheeled-mobile-robots/)
++  — rolling constraints; ideal differential drive uses independent wheels with
++  caster supports. The fixed-axle scrub conclusion above follows from applying
++  rigid-body velocity constraints to this specific chassis.
+diff --git a/README.md b/README.md
+index 87e3829..8282e1a 100644
+--- a/README.md
++++ b/README.md
+@@ -1,244 +1,223 @@
+-# F1 Model Car: Raspberry Pi 5 Software Guide
++# RedFormula — front differential drive (no servo)
+ 
+-Follow these steps **in order**. Do not skip the tests in Step 9. Each test checks one part, so if something is wrong you know exactly which part.
++Two independently driven **front** wheels steer the car by receiving different
++ESC commands. The rear wheels are passive and **fixed facing forward**, as
++confirmed for this build. Total vehicle mass is approximately **1.1 kg**.
+ 
+----
++This replaces the old rear-motor/steering-servo configuration. Both motor signal
++pins stay the same; the motors now drive the front wheels. No application code
++opens a servo PWM channel. `test_servo.py` has been removed.
+ 
+-## 0. Read this first: what your hardware can and cannot do
++## What this hardware can do
+ 
+-| Feature | Status with your parts |
++| Function | Implementation / limitation |
+ |---|---|
+-| Proportional steering, throttle, brake | ✅ Works fully |
+-| Slow coast-down when R2 is released | ✅ Works fully (about 4 s from full speed to stop, adjustable) |
+-| RPM limiter 3k / 6k / 9k | ✅ Works, but it is an **estimate**. The Pi has no way to measure rpm, so it calculates `max power = target rpm ÷ (1000 KV × battery volts)`. **9000 rpm needs a 3S battery.** On 2S the motor tops out near 7400 rpm. |
+-| Gyro straight-line assist | ✅ Works fully (small corrections, max 15% steering) |
+-| ABS | ⚠️ Partly. ABS needs brakes. Stock SimonK ESCs usually have **no brake**: releasing throttle just coasts. The code pulses each rear wheel's brake proportional to L2 (left and right pulse half a cycle apart, so one wheel is usually rolling). It releases both if the gyro detects the rear sliding out. It only has a real effect if your ESCs have brake enabled (`ESC_HAS_BRAKE = True`). Real ABS also uses wheel-speed sensors, which this car does not have. |
+-| Right wheel faster when turning left | ✅ Works fully with your 2 motors + 2 ESCs. The outer wheel speeds up and the inner wheel slows down, proportional to steering. |
+-
+----
+-
+-## 1. Extra parts you need
+-
+-- **Battery:** 3S LiPo (11.1 V), 2200 mAh, **25C or higher** (two motors draw more current), with an XT60 plug and a LiPo charger.
+-- **XT60 parallel splitter (Y-cable)** so the battery feeds both ESCs.
+-- **5 V 5 A buck converter (UBEC) with USB-C output** to power the Pi from the battery. The Pi 5 needs a steady 5 V. *Never* power it straight from the battery.
+-- **Servo power:** a UBEC set to 6–7.4 V rated **5 A or more**. A 35 kg servo can pull 3 A or more. It will reset the Pi if it shares the Pi's power.
+-- MicroSD card, 32 GB, class A1/A2.
+-- Female-to-female jumper wires; 3.5 mm bullet connectors for the motor.
+-
+----
+-
+-## 2. Wiring
+-
+-**Pi 5 GPIO pin numbers** (pin 1 is the corner pin nearest the SD card side, marked with a square pad):
+-
+-| From | To Pi pin | Notes |
+-|---|---|---|
+-| **LEFT** ESC signal (white/yellow) | **Pin 32** (GPIO12) | |
+-| LEFT ESC ground (black/brown) | **Pin 34** (GND) | |
+-| **RIGHT** ESC signal (white/yellow) | **Pin 12** (GPIO18) | Careful: *physical pin 12*, not GPIO12 |
+-| RIGHT ESC ground (black/brown) | **Pin 14** (GND) | |
+-| Both ESC red (5 V BEC) wires | **NOT connected** | Tape them off. They fight the Pi's own power. |
+-| Servo signal (orange/yellow) | **Pin 33** (GPIO13) | |
+-| Servo + and − | Servo UBEC output | Not the Pi |
+-| Servo UBEC ground | **Pin 39** (GND) | **All grounds must be joined**, or the signals will not work |
+-| MPU6050 VCC | **Pin 1** (3.3 V) | |
+-| MPU6050 GND | **Pin 6** (GND) | |
+-| MPU6050 SDA | **Pin 3** | |
+-| MPU6050 SCL | **Pin 5** | |
+-| 5 V buck USB-C | Pi USB-C port | |
+-| Each ESC's 3 thick wires | Its own motor's 3 wires | Wrong direction? Swap **any two** |
+-
+-```
+- 3S LiPo ──┬── LEFT ESC  (30A) ──3 wires── LEFT A2212 motor
+-           ├── RIGHT ESC (30A) ──3 wires── RIGHT A2212 motor
+-           ├── 5V 5A buck ──USB-C── Raspberry Pi 5
+-           └── 6-7.4V UBEC ──────── Servo (+/-)
+- Pi pin 32 ─── LEFT ESC signal    Pi pin 12 ─── RIGHT ESC signal
+- Pi pin 33 ─── Servo signal
+- Pi GND ── both ESC GNDs ── UBEC GND   (all grounds joined)
+- Pi pins 1,3,5,6 ─── MPU6050 (VCC, SDA, SCL, GND)
+-```
+-"LEFT" and "RIGHT" mean as seen from **behind the car, looking forward**.
+-
+-**Mounting the MPU6050:** flat, near the middle of the car, on double-sided foam tape (absorbs vibration), as far from the motor as possible.
+-
+----
+-
+-## 3. Put the operating system on the SD card (on your laptop)
+-
+-1. Download **Raspberry Pi Imager** from raspberrypi.com/software and install it.
+-2. Choose Device: **Raspberry Pi 5**. Choose OS: **Raspberry Pi OS (other) → Raspberry Pi OS Lite (64-bit)**. Choose storage: your SD card.
+-3. Click **Next → Edit Settings**:
+-   - Hostname: `f1car`
+-   - Username: `pi`, and pick a password (write it down)
+-   - Wi-Fi: your network name and password; Wi-Fi country: IN
+-   - **Services tab → Enable SSH → Use password authentication**
+-4. Save → Yes → wait for it to finish. Put the card in the Pi and power it on. Wait 2 minutes.
+-
+-## 4. Connect to the Pi from your laptop
+-
+-Open **PowerShell** (Windows) or **Terminal** (Mac/Linux), with the laptop on the same Wi-Fi:
+-```
+-ssh pi@f1car.local
++| Turn left | Reduce left-front command relative to right-front command |
++| Turn right | Reduce right-front command relative to left-front command |
++| Straight | Equal commands before individual motor trim and gyro correction |
++| R2 | Ramps the base drive command up/down |
++| L2 | Any input above deadzone immediately commands **both ESCs to minimum**; release R2 before releasing L2 if you want to remain stopped |
++| Release R2 | Ramps drive down at `COAST_RATE`, then coasts; this is not an instant power cut |
++| Circle / Square | Select 3000 / 6000 / 9000 **estimated motor-RPM presets** |
++| Gyro assist | Small differential correction while the steering stick is centred |
++| Controller loss / detected loop overrun | Zero drive, then release both triggers to rearm |
++| Reverse / stationary spin | Not implemented: existing ESC interface is forward-only |
++| ABS | Removed. A yaw sensor cannot measure wheel lock; no wheel-speed feedback exists |
++
++**Mechanical limitation:** fixed front AND rear wheels cannot follow a curved
++path without sideways tyre slip. This is skid steering, not Ackermann steering
++and not an ideal two-wheel-plus-caster robot. Rear-wheel scrub can make the car
++resist turns or overload/stall the drive. Software cannot guarantee a turn
++radius, traction or motor adequacy from the mass alone. Do not treat the ideal
++kinematic equations in [CALCULATIONS.md](CALCULATIONS.md) as measured performance.
++
++**Zero drive is not guaranteed physical braking.** With a coasting ESC the car
++keeps rolling. With an ESC configured for braking, minimum throttle may apply
++its own brake. This code does not assume that feature or pulse propulsion to
++imitate ABS. Likewise, an unpowered inner motor need not be stationary.
++
++## Wiring
++
++Left/right are viewed from behind the car, looking forward.
++
++| Connection | Raspberry Pi 5 / destination |
++|---|---|
++| LEFT FRONT ESC signal | GPIO12, **physical pin 32**, PWM channel 0 |
++| LEFT FRONT ESC ground | Physical pin 34, GND |
++| RIGHT FRONT ESC signal | GPIO18, **physical pin 12**, PWM channel 2 |
++| RIGHT FRONT ESC ground | Physical pin 14, GND |
++| Both ESC red BEC wires | Disconnected and individually insulated; do not parallel BEC outputs |
++| Old servo signal / servo supply | Disconnect; no longer used |
++| MPU6050 VCC / GND | Physical pins 1 (3.3 V) / 6 (GND) |
++| MPU6050 SDA / SCL | Physical pins 3 / 5 |
++| Regulated Pi supply | Suitable 5 V supply through USB-C; never raw LiPo voltage |
++| Each ESC's three motor wires | Its own front motor |
++
++The battery feeds the two ESCs and the Pi's regulator. Join signal grounds.
++Use wiring, connectors, fusing and a battery rated for the **measured combined
++current**; neither 1.1 kg mass nor the ESC's rating proves the required current.
++The configured pack is standard 3S LiPo: 11.1 V nominal, **12.6 V fully charged**.
++Verify that the actual motors, ESCs and regulator support that voltage.
++
++Both wheels must rotate to propel the car forward. If one is reversed,
++disconnect the battery and exchange any two of that motor's three phase wires.
++Never reverse battery polarity. Mount the gyro flat, away from motor vibration;
++turning the car left by hand must give positive yaw.
++
++## Install or update
++
++This package was based on upstream commit `c3bb81d`.
++
++For an existing installation, stop the service before replacing files:
++
++```bash
++sudo systemctl stop f1car
++```
++
++Copy **all** the new files into your existing `~/f1car` folder, including
++`actuators.py`, `physics.py` and `tests/`. Keep your old configuration as a backup
++and transfer measured settings manually; do not overwrite the new `config.py`
++with the old servo configuration. Delete the obsolete `test_servo.py` if updating
++in place. With the supplied zip, extracting `f1car/` in your home directory does
++this for the changed/new files; it does not automatically delete old files.
++
++For a fresh Raspberry Pi OS Lite (64-bit) installation, enable SSH, connect over
++Wi-Fi, then install dependencies:
++
++```bash
++sudo apt update
++sudo apt install -y python3-evdev python3-smbus2 i2c-tools unzip
++cd ~
++unzip RedFormula_Front_Drive.zip
++cd ~/f1car
+ ```
+-Type `yes`, then your password (it stays invisible while typing; that's normal). You are now typing commands **on the Pi**.
+-
+-> If `f1car.local` is not found, find the Pi's IP address in your router's device list and use `ssh pi@192.168.x.x`.
+ 
+-## 5. Turn on I2C (gyro) and hardware PWM (2 motors + servo)
++### Hardware setup
+ 
+-The Pi 5's built-in setting only switches on 2 PWM outputs, and you need 3. The project includes a small file (`pwm-pi5-overlay.dts`) that switches on all 4, plus a script that installs it. **Do step 7 (copy the code) first**, then come back here:
+-```
+-sudo apt update && sudo apt full-upgrade -y
++```bash
+ sudo raspi-config nonint do_i2c 0
+-cd ~/f1car
+ bash setup_pwm.sh
+ sudo reboot
+ ```
+-Wait 1 minute and run `ssh pi@f1car.local` again.
+ 
+-To check it worked, open the settings file with `sudo nano /boot/firmware/config.txt` and look at the last lines. You should see `dtoverlay=pwm-pi5` below the `[all]` line. Exit with Ctrl+X.
++The existing four-channel Pi 5 overlay is retained because the right ESC uses
++**channel 2**, GPIO18. Only channels 0 and 2 are driven by the application.
++Check that `dtoverlay=pwm-pi5` applies under `[all]` in
++`/boot/firmware/config.txt`, and the old `pwm-2chan` overlay is absent.
++If you already installed this overlay, no wiring/pin migration is needed.
+ 
+-> **Order:** do steps 6 and 7 before step 5.
+-
+-## 6. Install the software the code needs
+-
+-```
+-sudo apt install -y python3-evdev python3-smbus2 i2c-tools unzip
+-```
++### Pair DualSense Edge
+ 
+-## 7. Copy the code to the Pi
++Run `bluetoothctl`, then:
+ 
+-On your **laptop** (a new terminal window, not the SSH one), in the folder where you downloaded `f1car.zip`:
+-```
+-scp f1car.zip pi@f1car.local:~/
+-```
+-Then on the **Pi**:
+-```
+-unzip f1car.zip
+-cd ~/f1car
+-ls
+-```
+-You should see `main.py`, `config.py` and the other files.
+-
+-## 8. Pair the DualSense Edge
+-
+-1. On the Pi, type `bluetoothctl`
+-2. Type these one at a time:
+-```
++```text
+ power on
+ agent on
+ default-agent
+ scan on
+ ```
+-3. On the controller, **hold Create (small button left of the touchpad) + PS button** for about 5 s until the light bar **flashes rapidly**.
+-4. Wait for a line like `DualSense Edge Wireless Controller` with an address like `AA:BB:CC:11:22:33`. Then type (using your address):
+-```
+-pair AA:BB:CC:11:22:33
+-trust AA:BB:CC:11:22:33
+-connect AA:BB:CC:11:22:33
+-scan off
+-exit
+-```
+-From now on, pressing the **PS button** reconnects it automatically.
+ 
+-> If the controller is also paired to a PS5 or PC nearby, switch that device off, or it will grab the controller first.
++Hold **Create + PS** until the controller flashes. Use its actual Bluetooth
++address with `pair`, `trust` and `connect`; then `scan off` and `exit`.
+ 
+-## 9. Test each part (in this order)
++## Verify before driving
+ 
+-Always `cd ~/f1car` first.
++First run these **without motor power**:
+ 
+-| # | Command | What should happen |
+-|---|---|---|
+-| 1 | `i2cdetect -y 1` | A grid with **68** in it. No 68 means check the gyro wires. |
+-| 2 | `sudo python3 check_pwm.py` | Shows `(4 channels) -> PWM OK` |
+-| 3 | `sudo python3 test_controller.py` | Stick left shows a **negative** number; R2 and L2 go 0.00→1.00; Circle and Square print. |
+-| 4 | `sudo python3 test_imu.py` | Keep still for 2 s. Turn the car **left** by hand: `yaw` goes **positive**. If it goes negative, set `YAW_SIGN = -1` in config.py. |
+-| 5 | `sudo python3 test_servo.py` | Type 1500, then 1480, 1520… Find straight-ahead and the lock limits. Put them in `SERVO_CENTER_US` and `SERVO_RANGE_US`. |
+-| 6 | `sudo python3 calibrate_esc.py` | **Wheels off the ground!** Calibrates **both** ESCs at once. Do this once. Calibration makes both motors respond the same to the same signal. |
+-| 7 | `sudo python3 test_motor.py` | **Wheels off the ground!** The LEFT wheel spins, then the RIGHT one. Both must turn in the "forward" direction. One motor faces the other way, so you will probably need to swap two wires on one of them. If RIGHT spins first, swap the two signal wires (pins 32 and 12). |
+-| 8 | `python3 test_logic.py` | Simulates all the driving features with no hardware. Ends with `ALL CHECKS PASSED`. |
++```bash
++cd ~/f1car
++python3 test_logic.py
++python3 physics.py
++sudo python3 check_pwm.py
++sudo python3 test_controller.py
++sudo python3 test_imu.py
++```
+ 
+-To edit settings: `nano config.py`, then Ctrl+O, Enter, Ctrl+X.
++`test_logic.py` runs only hardware-free tests. Do not use broad test discovery
++across the repository root: the separate interactive hardware scripts are not
++unit tests. `test_imu.py` requires the car to stay still for calibration; check
++left yaw is positive. Set `YAW_SIGN = -1` if the sensor is mounted oppositely.
+ 
+-## 10. Drive!
++Lift **all wheels** for motor checks, secure the car, and keep clear of spinning
++parts. Remove propellers if any are fitted. First calibrate both ESCs according
++to their actual firmware's procedure, with the battery disconnected at the start:
+ 
++```bash
++sudo python3 calibrate_esc.py
++sudo python3 test_motor.py
+ ```
+-cd ~/f1car
++
++The motor test ramps the LEFT FRONT motor, then the RIGHT FRONT, to 10% command.
++Endpoint calibration does **not** guarantee equal RPM under equal commands.
++Bench-check steering under `main.py`: left stick must favour the right-front
++motor, and right stick must favour the left-front motor. With no R2 command,
++steering alone produces no drive. Confirm L2, controller disconnection and Ctrl+C
++all request zero drive. Then do short floor tests at the lowest preset to check
++scrub, straight tracking, current and motor/ESC temperature.
++
++```bash
+ sudo python3 main.py
++# Optional, without gyro:
++sudo python3 main.py --no-imu
+ ```
+-Keep the car **still** for the first 3 seconds while the gyro calibrates and the ESC arms (it beeps). Then press PS on the controller.
+ 
+-| Control | Action |
+-|---|---|
+-| Left stick | Steer (proportional) |
+-| R2 | Accelerate (proportional; slow coast when released) |
+-| L2 | Brake + ABS (proportional) |
+-| ○ Circle | RPM limit up (light bar: green 3k → orange 6k → red 9k) |
+-| □ Square | RPM limit down |
++Keep still at startup. **Release both triggers** after startup or reconnection to
++enable driving. If a main-loop interval exceeds 100 ms, drive is inhibited until
++both triggers are released again. This detects an overrun only when the process
++resumes; it is **not** an independent hardware watchdog. A hung process/Pi,
++stale controller device or retained hardware PWM can keep its last command;
++a physical power disconnect and a suitably designed independent watchdog are
++needed for stronger protection. A controller event device's reported
++connection status is not a guaranteed real-time radio heartbeat.
+ 
+-**Ctrl+C** stops the program: motor stops and steering centres. If the controller disconnects, the car brakes automatically.
++## Tuning
+ 
+-## 11. Start automatically when the car powers on (optional, do it last)
++All settings live in `config.py`.
+ 
+-```
++| Setting | Meaning |
++|---|---|
++| `DIFFERENTIAL_GAIN = 0.60` | At full stick, raw commands have ratio 1.6:0.4 (4:1). Initial tuning choice, not derived from mass |
++| `LEFT_MOTOR_TRIM`, `RIGHT_MOTOR_TRIM` | Compensate drive mismatch; set with gyro assist off, then re-enable it. Pulls left → reduce right trim; pulls right → increase it slightly |
++| `ACCEL_RATE` | Base-command rise in fraction per second, not m/s² |
++| `COAST_RATE` | Base-command fall in fraction per second. At the lowest cap, full R2 release takes roughly 0.95 s to reach zero command; physical coasting is additional |
++| `STEER_EXPO` | Increase towards 0.3 for less sensitivity near stick centre |
++| `ASSIST_KP`, `ASSIST_KD`, `ASSIST_MAX` | Start with small corrections; disable assist if it amplifies a turn, and verify gyro sign first |
++| `RPM_CALIBRATION` | Empirical command multiplier; does not create a true RPM limiter |
++| `CAR_MASS_KG = 1.1` | Used for engineering calculations, not to fabricate a throttle-to-speed model |
++| Geometry / front-weight fields | Left `None` until measured; controller does not require invented dimensions |
++
++The mixer scales both commands by a common factor when either would exceed the
++cap. Trim is included **before** this scaling. Lowering the preset clamps both
++motors on the next update. The ESC deadband can change the ratio at very low
++commands, and ESC response/load can change the actual speed ratio at any power.
++
++## Autostart (after successful manual tests)
++
++The existing service assumes the `pi` user and `/home/pi/f1car`. Edit both paths
++in `f1car.service` if your installation differs.
++
++```bash
+ sudo cp ~/f1car/f1car.service /etc/systemd/system/
+ sudo systemctl daemon-reload
+ sudo systemctl enable --now f1car
++journalctl -u f1car -f
+ ```
+-- See live messages: `journalctl -u f1car -f`
+-- Stop it: `sudo systemctl stop f1car`
+-- Turn autostart off: `sudo systemctl disable f1car`
+ 
+-If the program ever crashes, `emergency_stop.py` runs automatically and stops the motor.
++Stop with `sudo systemctl stop f1car`. The service runs `emergency_stop.py` after
++exit and may restart after failure; restarting always requires neutral triggers.
++The stop helper attempts both ESCs independently, even if one output fails.
++It cannot guarantee a stopped vehicle or recover from hardware/power failure.
+ 
+----
++## Files and validation
+ 
+-## 12. Tuning (all in config.py)
++- `control.py`: differential mixer, ramp, gyro correction, inhibit/rearm logic.
++- `actuators.py`: two ESC pulse outputs, stop handling and command deadband.
++- `main.py`: controller → gyro → control → two front ESCs.
++- `physics.py`, `CALCULATIONS.md`: explicit units, ideal equations and limitations.
++- `tests/`, `test_logic.py`: calculation, control, output-failure and loop integration tests.
++- `controller.py`, `imu.py`: gamepad and MPU6050 drivers.
++- `pwm.py`, overlay and setup script: existing Pi 5 hardware PWM backend.
+ 
+-| Problem | Change |
+-|---|---|
+-| Car pulls to one side with the stick centred | First `STEER_TRIM_US` (try ±10). If it still pulls, set `ASSIST_ENABLED = False`, drive straight, and adjust `RIGHT_MOTOR_TRIM` (pulls left → 0.97, pulls right → 1.03). Then turn assist back on. |
+-| Turns feel too pushy / not enough | `TV_GAIN` (0 = wheels equal, 0.35 default, 0.5 strong) |
+-| Coasting stops too fast / too slow | `COAST_RATE` (smaller = longer coast) |
+-| Car takes off too violently | lower `ACCEL_RATE` |
+-| Assist wobbles left-right | lower `ASSIST_KP`, raise `ASSIST_KD` slightly |
+-| Assist too weak to hold straight | raise `ASSIST_KP` |
+-| Steering too twitchy near centre | `STEER_EXPO = 0.3` |
+-| Real rpm doesn't match the limit | measure with a tachometer, adjust `RPM_CALIBRATION` |
+-
+-## 13. Troubleshooting
+-
+-| Symptom | Fix |
+-|---|---|
+-| `Permission denied` | You forgot `sudo` |
+-| `No PWM chips found` | Step 5 overlay line is missing, or you didn't reboot |
+-| Servo works but a motor only beeps | Run `calibrate_esc.py`; check that ESC's ground wire (pin 34 left, pin 14 right) |
+-| Right motor does nothing, left works | Signal must be on **physical pin 12** (GPIO18). Run `check_pwm.py`: pin 18 should show `a3` |
+-| `setup_pwm.sh` worked but `check_pwm.py` shows only 2 channels or none | Open `/boot/firmware/config.txt` and check that `dtoverlay=pwm-pi5` is under `[all]` and `pwm-2chan` is gone, then reboot |
+-| Pi reboots when steering | Servo is drawing power from the Pi. Use its own UBEC. |
+-| Lightning-bolt / undervoltage warning | Buck converter too weak; it must be 5 V **5 A** |
+-| `[IMU] read errors` | Loose SDA/SCL wire; keep gyro wires short |
+-| Controller never connects | Re-do step 8; turn off the PS5 or PC it was paired to |
+-
+-## 14. How the code works (file by file)
+-
+-- **config.py**: every number you can tune.
+-- **main.py**: runs 100 times per second: read controller → read gyro → `control.py` decides → send pulses to the ESC and servo.
+-- **control.py**: the brain (pure maths, testable on any laptop):
+-  - *Throttle:* R2 × limiter cap is the target. Power rises at `ACCEL_RATE` and falls at `COAST_RATE`, which gives the slow stop.
+-  - *Limiter:* `cap = rpm ÷ (KV × volts)`. For example, 6000 ÷ 11100 = 54% power.
+-  - *ABS:* every 80 ms each rear wheel's brake is ON for `L2 × 85%` of the time and OFF for the rest, so the wheels never stay locked. The right wheel pulses half a cycle after the left. If the gyro sees the car spinning (rear sliding out), both brakes are fully released for 0.12 s.
+-  - *Gyro assist:* while the stick is centred, the gyro adds up how many degrees the car has turned. It steers back proportionally, capped at 15%.
+-  - *Turn speed difference:* left wheel ×(1 + 0.35 × steer), right wheel ×(1 − 0.35 × steer). Steer is negative for left, so in a left turn the right (outer) wheel speeds up. The outer wheel can never go above the RPM limit.
+-- **controller.py**: reads the DualSense in the background and reconnects automatically.
+-- **imu.py**: talks to the MPU6050 over I2C and removes gyro drift (calibration).
+-- **setup_pwm.sh + pwm-pi5-overlay.dts**: switch on all 4 PWM outputs of the Pi 5.
+-- **pwm.py**: Pi 5 hardware PWM. Older libraries like `RPi.GPIO` and `pigpio` do not work on the Pi 5.
+-
+-## Safety rules
+-1. Wheels **off the ground** whenever you test the motor on the bench.
+-2. Unplug the battery before changing any wiring.
+-3. Never leave a LiPo charging unattended. Charge it in a LiPo-safe bag.
+-4. Start driving at the 3000 rpm limit until everything feels right.
++Software tests validate equations and command behaviour. Raspberry Pi timing,
++ESC behaviour, available motor torque, skid steering, stopping distance and
++thermal performance remain unverified on the physical car.
+diff --git a/actuators.py b/actuators.py
+new file mode 100644
+index 0000000..02a061e
+--- /dev/null
++++ b/actuators.py
+@@ -0,0 +1,47 @@
++"""Two front ESC outputs. No steering-servo channel is opened or written."""
++import math
++from pwm import PWMChannel, find_chip
++
++
++def motor_to_us(command, cfg):
++    if not math.isfinite(command):
++        return cfg.ESC_MIN_US
++    command = max(0.0, min(command, 1.0))
++    if command < cfg.ESC_START_DEADBAND:
++        return cfg.ESC_MIN_US
++    return cfg.ESC_MIN_US + command * (cfg.ESC_MAX_US - cfg.ESC_MIN_US)
++
++
++class FrontDrive:
++    def __init__(self, cfg):
++        self.cfg = cfg
++        self.escs = []
++        chip = find_chip(cfg.PWM_CHIP)
++        print(f"[PWM] using {chip}")
++        try:
++            for channel in (cfg.ESC_LEFT_CHANNEL, cfg.ESC_RIGHT_CHANNEL):
++                esc = PWMChannel(chip, channel, cfg.PWM_FREQUENCY_HZ)
++                self.escs.append(esc)
++                esc.set_pulse_us(cfg.ESC_MIN_US)
++        except BaseException:
++            self.stop()
++            raise
++
++    def write(self, left, right):
++        try:
++            for esc, command in zip(self.escs, (left, right)):
++                esc.set_pulse_us(motor_to_us(command, self.cfg))
++        except BaseException:
++            self.stop()
++            raise
++
++    def stop(self):
++        """Attempt BOTH outputs even if one write fails. Return any errors."""
++        errors = []
++        for esc in self.escs:
++            try:
++                esc.set_pulse_us(self.cfg.ESC_MIN_US)
++            except Exception as exc:
++                errors.append(exc)
++                print(f"[STOP] ESC write failed: {exc}")
++        return errors
+diff --git a/calibrate_esc.py b/calibrate_esc.py
+index 110de39..cadc286 100644
+--- a/calibrate_esc.py
++++ b/calibrate_esc.py
+@@ -1,30 +1,31 @@
+ #!/usr/bin/env python3
+-"""
+-SimonK ESC throttle calibration (do this ONCE).
+-!!! LIFT THE CAR SO THE REAR WHEELS ARE IN THE AIR !!!
+-1) Battery for the ESC must be UNPLUGGED.
+-2) Run:  sudo python3 calibrate_esc.py
++"""Calibrate both forward-only ESCs using their documented endpoint procedure.
++Lift ALL wheels; remove propellers if fitted. Start with ESC battery disconnected.
++Run: sudo python3 calibrate_esc.py
+ """
+ import time
+ import config as cfg
+-from pwm import PWMChannel, find_chip
++from actuators import FrontDrive
++from control import validate_config
++
++
++def main():
++    validate_config(cfg)
++    input("ALL wheels lifted and ESC battery UNPLUGGED? Press Enter...")
++    drive = FrontDrive(cfg)
++    try:
++        drive.write(1.0, 1.0)
++        input("Sending FULL throttle calibration signal. Plug in ESC battery.\n"
++              "Follow BOTH ESCs' calibration beep instructions, then press Enter for MINIMUM...")
++        drive.stop()
++        time.sleep(4)
++        print("Check both ESCs confirmed calibration, then unplug the battery.")
++    except KeyboardInterrupt:
++        pass
++    finally:
++        if drive.stop():
++            raise RuntimeError("Could not send minimum to every ESC")
++
+ 
+-chip = find_chip(cfg.PWM_CHIP)
+-chans = [cfg.ESC_LEFT_CHANNEL] + ([cfg.ESC_RIGHT_CHANNEL] if cfg.DUAL_REAR_MOTORS else [])
+-escs = [PWMChannel(chip, c, cfg.PWM_FREQUENCY_HZ) for c in chans]
+-try:
+-    input("Wheels in the air and ESC battery UNPLUGGED? Press Enter...")
+-    for e in escs:
+-        e.set_pulse_us(cfg.ESC_MAX_US)
+-    input("Sending FULL throttle signal. Now PLUG IN the battery.\n"
+-          "Wait for the beeps from BOTH ESCs (power-up + 'max set' beeps), then press Enter...")
+-    for e in escs:
+-        e.set_pulse_us(cfg.ESC_MIN_US)
+-    print("Sending MINIMUM. You should hear confirmation beeps...")
+-    time.sleep(4)
+-    print("Done. Calibration saved inside the ESC. Unplug the battery.")
+-except KeyboardInterrupt:
+-    pass
+-finally:
+-    for e in escs:
+-        e.set_pulse_us(cfg.ESC_MIN_US)
++if __name__ == "__main__":
++    main()
+diff --git a/check_pwm.py b/check_pwm.py
+index 6dd12df..32aef02 100644
+--- a/check_pwm.py
++++ b/check_pwm.py
+@@ -6,7 +6,7 @@ from pwm import RP1_PWM0_ADDRESS, find_chip, is_fan_chip, list_chips
+ 
+ chips = list_chips()
+ if not chips:
+-    print("NO PWM chips found -> run setup_pwm.sh and reboot (README step 5).")
++    print("NO PWM chips found -> run setup_pwm.sh and reboot (README hardware setup).")
+     raise SystemExit(1)
+ for chip, real, npwm in chips:
+     tag = ("  <-- GPIO12/13/18/19 PWM (this is the one)" if RP1_PWM0_ADDRESS in real
+@@ -16,13 +16,12 @@ try:
+     chip = find_chip(cfg.PWM_CHIP)
+     with open(f"{chip}/npwm") as f:
+         n = int(f.read())
+-    need = max(cfg.ESC_LEFT_CHANNEL, cfg.SERVO_CHANNEL,
+-               cfg.ESC_RIGHT_CHANNEL if cfg.DUAL_REAR_MOTORS else 0) + 1
++    need = max(cfg.ESC_LEFT_CHANNEL, cfg.ESC_RIGHT_CHANNEL) + 1
+     if n < need:
+         print(f"\nPROBLEM: {chip} has {n} channels but {need} are needed.")
+     else:
+         print(f"\nmain.py will use: {chip} ({n} channels) -> PWM OK")
+ except RuntimeError as e:
+     print(f"\nPROBLEM: {e}")
+-print("\nPin modes (after main.py or a test has run, 12/13 should be a0 and 18 a3):")
+-subprocess.run(["pinctrl", "get", "12-13,18"])
++print("\nPin modes (after main.py or a test has run, 12 should be a0 and 18 a3; GPIO13 is unused):")
++subprocess.run(["pinctrl", "get", "12,18"])
+diff --git a/config.py b/config.py
+index c7d430d..855c272 100644
+--- a/config.py
++++ b/config.py
+@@ -1,115 +1,71 @@
++"""RedFormula: two independently driven FRONT wheels, fixed passive rear wheels.
++All units are SI unless a name explicitly says RPM, degrees or microseconds.
++ESC commands are open-loop throttle fractions, NOT measured wheel speeds.
+ """
+-=====================================================================
+-  F1 MODEL CAR - ALL SETTINGS LIVE HERE
+-=====================================================================
+-Change numbers in THIS file only. The other files read from it.
+-After changing anything, just run main.py again.
+-"""
+-
+-# ------------------------------------------------------------------
+-# 1. BATTERY + MOTOR  (used by the RPM limiter)
+-# ------------------------------------------------------------------
+-MOTOR_KV       = 1000      # A2212 1000KV  -> 1000 rpm per volt (no load)
+-BATTERY_CELLS  = 3         # LiPo cells feeding the ESC. 2S = 7.4V, 3S = 11.1V
+-CELL_VOLTAGE   = 3.7       # nominal volts per LiPo cell
+-# 9000 rpm needs 3S. With 2S the motor can only reach about 7400 rpm.
+-
+-RPM_LEVELS     = [3000, 6000, 9000]   # Circle = up a level, Square = down
+-START_LEVEL    = 0                    # 0 = start at 3000 rpm (safest)
+-RPM_CALIBRATION = 1.0   # If you measure real rpm with a tachometer and it is
+-                        # e.g. 10% low, set this to 1.10
+ 
+-# ------------------------------------------------------------------
+-# 2. PWM OUTPUT PINS  (hardware PWM on the Pi 5)
+-# ------------------------------------------------------------------
+-#   channel 0 = GPIO12 = physical pin 32
+-#   channel 1 = GPIO13 = physical pin 33
+-#   channel 2 = GPIO18 = physical pin 12
+-#   channel 3 = GPIO19 = physical pin 35
+-PWM_CHIP        = None  # None = find it automatically. If check_pwm.py says
+-                        # "set PWM_CHIP", put the number here (e.g. 0 or 2)
+-ESC_LEFT_CHANNEL  = 0   # LEFT rear motor ESC  -> GPIO12, pin 32
+-SERVO_CHANNEL     = 1   # steering servo       -> GPIO13, pin 33
+-ESC_RIGHT_CHANNEL = 2   # RIGHT rear motor ESC -> GPIO18, pin 12
+-PWM_FREQUENCY_HZ  = 50  # standard RC signal: one pulse every 20 ms
++# Vehicle: supplied mass; measure the other values before using physics.py.
++CAR_MASS_KG = 1.1
++FRONT_TRACK_M = None       # centre-to-centre distance between front tyres
++WHEEL_RADIUS_M = None      # loaded rolling radius
++GEAR_RATIO = None          # motor revolutions / wheel revolution (1 = direct)
++WHEELBASE_M = None         # front axle to rear axle
++FRONT_WEIGHT_FRACTION = None  # front axle scale reading / total mass
+ 
+-DUAL_REAR_MOTORS  = True   # 2 motors + 2 ESCs: outer wheel faster in turns
+-RIGHT_MOTOR_TRIM  = 1.00   # if the car pulls LEFT on a straight with the gyro
+-                           # assist OFF, the right motor is faster: try 0.97.
+-                           # Pulls RIGHT -> try 1.03
++# Existing A2212 1000 KV motors and two forward-only SimonK ESCs.
++MOTOR_KV = 1000
++BATTERY_CELLS = 3
++CELL_VOLTAGE = 3.7         # nominal, for reference only
++CELL_MAX_VOLTAGE = 4.2     # standard fully charged LiPo; used for throttle estimate
++RPM_LEVELS = [3000, 6000, 9000]  # estimated MOTOR rpm presets, not guaranteed limits
++START_LEVEL = 0
++RPM_CALIBRATION = 1.0      # empirical multiplier; cannot replace speed feedback
+ 
+-# ------------------------------------------------------------------
+-# 3. ESC (SimonK 30A)
+-# ------------------------------------------------------------------
+-ESC_MIN_US        = 1000   # pulse = motor stopped
+-ESC_MAX_US        = 2000   # pulse = full power
+-ESC_ARM_SECONDS   = 3.0    # send "stopped" this long at startup so the ESC arms
+-ESC_START_DEADBAND = 0.02  # commands below 2% are sent as fully stopped
+-ESC_HAS_BRAKE     = False  # Stock SimonK usually has NO brake. Set True only
+-                           # if your ESC is flashed with brake enabled.
++# Preserve the original two motor signal connections. No servo output.
++PWM_CHIP = None
++ESC_LEFT_CHANNEL = 0       # LEFT FRONT ESC: GPIO12, physical pin 32
++ESC_RIGHT_CHANNEL = 2      # RIGHT FRONT ESC: GPIO18, physical pin 12
++PWM_FREQUENCY_HZ = 50
++ESC_MIN_US = 1000          # zero drive; coast unless the actual ESC has braking
++ESC_MAX_US = 2000
++ESC_ARM_SECONDS = 3.0
++ESC_START_DEADBAND = 0.02   # below this command, send ESC_MIN_US
+ 
+-# ------------------------------------------------------------------
+-# 4. STEERING SERVO (GOTECK 35kg)
+-# ------------------------------------------------------------------
+-SERVO_CENTER_US = 1500   # find the real centre with test_servo.py
+-SERVO_RANGE_US  = 400    # full lock = centre +/- this (1100..1900 us)
+-STEER_TRIM_US   = 0      # small fix if the car drifts with the stick centred
+-SERVO_REVERSED  = False  # True if stick-left makes the wheels go right
++# Differential steering. Positive stick = right => left motor faster.
++# split = gain * steer; L = base*(1+split), R = base*(1-split).
++# Both outputs are scaled TOGETHER if either exceeds the selected cap.
++DIFFERENTIAL_GAIN = 0.60    # starting tuning value, NOT calculated from mass
++LEFT_MOTOR_TRIM = 1.00
++RIGHT_MOTOR_TRIM = 1.00    # pulls LEFT with assist off -> reduce slightly
+ 
+-# ------------------------------------------------------------------
+-# 5. CONTROLLER (DualSense Edge over Bluetooth)
+-# ------------------------------------------------------------------
++# DualSense Edge over Bluetooth.
+ CONTROLLER_NAME_MATCH = "DualSense"
+-AXIS_STEER    = "ABS_X"     # left stick left/right
+-AXIS_BRAKE    = "ABS_Z"     # L2
+-AXIS_THROTTLE = "ABS_RZ"    # R2
+-BUTTON_SPEED_UP   = "BTN_EAST"   # Circle
+-BUTTON_SPEED_DOWN = "BTN_WEST"   # Square
+-STICK_DEADZONE   = 0.06   # stick movement smaller than 6% is ignored
++AXIS_STEER = "ABS_X"
++AXIS_BRAKE = "ABS_Z"
++AXIS_THROTTLE = "ABS_RZ"
++BUTTON_SPEED_UP = "BTN_EAST"
++BUTTON_SPEED_DOWN = "BTN_WEST"
++STICK_DEADZONE = 0.06
+ TRIGGER_DEADZONE = 0.04
+-STEER_EXPO       = 0.0    # 0 = purely proportional. 0.3 = finer near centre
+-
+-# ------------------------------------------------------------------
+-# 6. THROTTLE FEEL
+-# ------------------------------------------------------------------
+-ACCEL_RATE = 1.2    # how fast power can rise   (fraction per second)
+-COAST_RATE = 0.25   # how fast it falls when you let go of R2
+-                    # 0.25 => full speed to stop takes about 4 seconds
+-
+-# ------------------------------------------------------------------
+-# 7. BRAKES + ABS
+-# ------------------------------------------------------------------
+-BRAKE_RATE        = 1.6    # speed removed per second at full L2
+-ABS_PERIOD_S      = 0.08   # one brake pulse cycle = 80 ms (12.5 per second)
+-ABS_MAX_DUTY      = 0.85   # even at full L2, brakes release 15% of each cycle
+-ABS_YAW_LIMIT_DPS = 60.0   # rear sliding out faster than this -> release brake
+-ABS_RELEASE_S     = 0.12   # how long to release when a skid is detected
+-ABS_RELEASE_MATCH = 0.9    # (brake ESC only) wheel-speed match while released
+-FAILSAFE_BRAKE    = 0.6    # brake strength used if the controller disconnects
+-
+-# ------------------------------------------------------------------
+-# 8. GYRO STRAIGHT-LINE ASSIST
+-# ------------------------------------------------------------------
+-ASSIST_ENABLED   = True
+-ASSIST_KP        = 0.010   # steering added per degree off course
+-ASSIST_KD        = 0.002   # steering added per degree/second of rotation
+-ASSIST_MAX       = 0.15    # assist can never steer more than 15% (minor fixes)
+-ASSIST_MIN_SPEED = 0.05    # assist is off below 5% power
++STEER_EXPO = 0.0
+ 
+-# Turning-wheel speed difference (only used if DUAL_REAR_MOTORS = True)
+-TV_GAIN = 0.35   # at full lock, outer wheel +35%, inner wheel -35%
++# Command ramp rates, fraction/second; these are NOT acceleration in m/s^2.
++ACCEL_RATE = 1.2
++COAST_RATE = 0.25           # R2 release ramps down drive, then coasts
++# L2 or detected controller loss bypasses ramps: both ESCs get zero drive.
++# No synthetic ABS: yaw is not wheel-slip measurement.
+ 
+-# ------------------------------------------------------------------
+-# 9. GYRO (MPU6050)
+-# ------------------------------------------------------------------
+-I2C_BUS         = 1
+-IMU_ADDRESS     = 0x68
+-YAW_AXIS        = 2      # 0 = x, 1 = y, 2 = z. Board flat on the car -> 2
+-YAW_SIGN        = 1      # test_imu.py tells you if this must be -1
+-GYRO_CAL_SECONDS = 2.0   # car must be still while this runs at startup
++# Gyro straight-line correction through the same differential mixer.
++ASSIST_ENABLED = True
++ASSIST_KP = 0.010           # steering fraction / degree
++ASSIST_KD = 0.002           # steering fraction / (degree/second)
++ASSIST_MAX = 0.15
++ASSIST_MIN_SPEED = 0.05     # command threshold, not measured vehicle speed
++I2C_BUS = 1
++IMU_ADDRESS = 0x68
++YAW_AXIS = 2
++YAW_SIGN = 1                # positive yaw MUST mean turning left
++GYRO_CAL_SECONDS = 2.0
+ 
+-# ------------------------------------------------------------------
+-# 10. PROGRAM
+-# ------------------------------------------------------------------
+-LOOP_HZ         = 100    # control loop runs 100 times per second
++LOOP_HZ = 100
++MAX_LOOP_DT_S = 0.10        # detected loop overrun -> zero drive + neutral rearm
+ STATUS_PRINT_HZ = 4
+diff --git a/control.py b/control.py
+index 41a993c..a81ac8d 100644
+--- a/control.py
++++ b/control.py
+@@ -1,13 +1,11 @@
+-"""
+-The car's brain. Pure maths, no hardware - so it can be tested on any computer
+-(see test_logic.py).
++"""Hardware-free front differential throttle control.
+ 
+-Conventions:
+-  steer:  -1 = full left, 0 = straight, +1 = full right
+-  motor:   0 = stopped, 1 = full power
+-  yaw rate (deg/s): positive = car rotating LEFT (anticlockwise seen from above)
++Steer -1 = left, +1 = right. Positive gyro yaw = left (CCW).
++Commands are 0..1 forward-only ESC fractions, not measured velocities.
++Fixed rear wheels must slip laterally to turn; no exact radius is promised.
+ """
+ from dataclasses import dataclass
++import math
+ 
+ 
+ def clamp(x, lo, hi):
+@@ -17,36 +15,85 @@ def clamp(x, lo, hi):
+ def deadzone(x, dz):
+     if abs(x) <= dz:
+         return 0.0
+-    s = 1.0 if x > 0 else -1.0
+-    return s * (abs(x) - dz) / (1.0 - dz)      # rescale so it stays proportional
++    return math.copysign((abs(x) - dz) / (1.0 - dz), x)
+ 
+ 
+ def expo(x, e):
+     return (1.0 - e) * x + e * x * x * x
+ 
+ 
++def mix_differential(base, steer, gain, cap, left_trim=1.0, right_trim=1.0):
++    """Ratio-preserving saturation, including trim; never command reverse.
++
++    The ratio is preserved before the ESC's low-command deadband/nonlinearity.
++    This is a throttle mixer, not a closed-loop wheel-speed controller.
++    """
++    split = gain * clamp(steer, -1.0, 1.0)
++    left = max(0.0, base) * (1.0 + split) * left_trim
++    right = max(0.0, base) * (1.0 - split) * right_trim
++    peak = max(left, right)
++    if peak > cap:
++        scale = cap / peak
++        left, right = left * scale, right * scale
++    return clamp(left, 0.0, cap), clamp(right, 0.0, cap)
++
++
++def validate_config(c):
++    def bounded(name, lo, hi, strict_lo=False):
++        value = getattr(c, name)
++        if not math.isfinite(value) or not lo <= value <= hi or (strict_lo and value == lo):
++            raise ValueError(f"Invalid {name}: {value}")
++
++    for name in ("CAR_MASS_KG", "MOTOR_KV", "BATTERY_CELLS", "CELL_MAX_VOLTAGE",
++                 "RPM_CALIBRATION", "LEFT_MOTOR_TRIM", "RIGHT_MOTOR_TRIM",
++                 "ACCEL_RATE", "COAST_RATE", "LOOP_HZ", "MAX_LOOP_DT_S",
++                 "STATUS_PRINT_HZ", "PWM_FREQUENCY_HZ"):
++        bounded(name, 0.0, math.inf, strict_lo=True)
++    for name in ("STICK_DEADZONE", "TRIGGER_DEADZONE", "ESC_START_DEADBAND"):
++        bounded(name, 0.0, 1.0)
++        if getattr(c, name) == 1.0:
++            raise ValueError(f"{name} must be below 1")
++    for name in ("STEER_EXPO", "ASSIST_MAX", "ASSIST_MIN_SPEED"):
++        bounded(name, 0.0, 1.0)
++    bounded("DIFFERENTIAL_GAIN", 0.0, 1.0, strict_lo=True)
++    for name in ("ASSIST_KP", "ASSIST_KD", "ESC_ARM_SECONDS"):
++        bounded(name, 0.0, math.inf)
++    if not c.RPM_LEVELS or any(not math.isfinite(x) or x <= 0 for x in c.RPM_LEVELS):
++        raise ValueError("RPM_LEVELS must contain positive finite estimates")
++    if not isinstance(c.START_LEVEL, int) or not 0 <= c.START_LEVEL < len(c.RPM_LEVELS):
++        raise ValueError("START_LEVEL is not a preset index")
++    channels = (c.ESC_LEFT_CHANNEL, c.ESC_RIGHT_CHANNEL)
++    if any(type(x) is not int or x not in range(4) for x in channels) or channels[0] == channels[1]:
++        raise ValueError("Two distinct Pi 5 PWM channels (0..3) are required")
++    if not (0 < c.ESC_MIN_US < c.ESC_MAX_US < 1_000_000 / c.PWM_FREQUENCY_HZ):
++        raise ValueError("ESC pulse endpoints must fit inside the PWM period")
++    if c.YAW_SIGN not in (-1, 1) or c.YAW_AXIS not in (0, 1, 2):
++        raise ValueError("Invalid gyro axis/sign")
++
++
+ @dataclass
+ class Outputs:
+     steer: float = 0.0
+     motor_left: float = 0.0
+     motor_right: float = 0.0
+     assist: float = 0.0
+-    braking: bool = False
+-    abs_release: bool = False
+-    speed_cmd: float = 0.0
++    braking: bool = False       # zero-drive request; not verified physical braking
++    inhibited: bool = False
++    speed_cmd: float = 0.0      # legacy name: base THROTTLE command, not speed
+ 
+ 
+ class CarController:
+     def __init__(self, cfg):
++        validate_config(cfg)
+         self.c = cfg
+-        self.level = clamp(cfg.START_LEVEL, 0, len(cfg.RPM_LEVELS) - 1)
+-        self.cmd = 0.0             # current motor command (our estimate of wheel speed)
+-        self.heading = 0.0         # degrees turned since stick was centred
+-        self.release_until = 0.0
+-        self.full_rpm = cfg.MOTOR_KV * cfg.BATTERY_CELLS * cfg.CELL_VOLTAGE
++        self.level = cfg.START_LEVEL
++        self.cmd = 0.0
++        self.heading = 0.0
++        self.needs_neutral = True
++        self.full_rpm = cfg.MOTOR_KV * cfg.BATTERY_CELLS * cfg.CELL_MAX_VOLTAGE
+ 
+-    # ---------------- RPM limiter ----------------
+     def rpm_limit(self):
++        """Legacy method name: returns a nominal preset, NOT measured rpm."""
+         return self.c.RPM_LEVELS[self.level]
+ 
+     def max_cmd(self):
+@@ -55,83 +102,50 @@ class CarController:
+     def change_level(self, step):
+         self.level = clamp(self.level + step, 0, len(self.c.RPM_LEVELS) - 1)
+ 
+-    def _vector(self, base, factor):
+-        """Scale one wheel. The faster wheel may reach the rpm cap, never above."""
+-        if base <= 0.0:
+-            return 0.0
+-        return min(base * factor, max(base, self.max_cmd()), 1.0)
++    def _stop(self, *, inhibited=False, braking=False):
++        self.cmd = self.heading = 0.0
++        return Outputs(inhibited=inhibited, braking=braking)
+ 
+-    # ---------------- main update ----------------
+     def update(self, steer_raw, throttle_raw, brake_raw, connected,
+                yaw_rate, imu_ok, dt, now):
+         c = self.c
+-        if connected:
+-            steer_in = expo(deadzone(steer_raw, c.STICK_DEADZONE), c.STEER_EXPO)
+-            throttle = max(0.0, deadzone(throttle_raw, c.TRIGGER_DEADZONE))
+-            brake = max(0.0, deadzone(brake_raw, c.TRIGGER_DEADZONE))
+-        else:                                   # FAILSAFE
+-            steer_in, throttle, brake = 0.0, 0.0, c.FAILSAFE_BRAKE
+-
+-        out = Outputs()
+-
+-        # ---------- BRAKING with ABS (brake wins over throttle) ----------
++        # Use the real elapsed interval: hiding an overrun with min(dt, ...) is unsafe.
++        valid = all(math.isfinite(x) for x in (steer_raw, throttle_raw, brake_raw, dt, now))
++        if not connected or not valid or not 0 < dt <= c.MAX_LOOP_DT_S:
++            self.needs_neutral = True
++            return self._stop(inhibited=True)
++
++        steer_in = expo(deadzone(clamp(steer_raw, -1.0, 1.0), c.STICK_DEADZONE), c.STEER_EXPO)
++        throttle = deadzone(clamp(throttle_raw, 0.0, 1.0), c.TRIGGER_DEADZONE)
++        brake = deadzone(clamp(brake_raw, 0.0, 1.0), c.TRIGGER_DEADZONE)
++        if self.needs_neutral:
++            if throttle == 0.0 and brake == 0.0:
++                self.needs_neutral = False
++            return self._stop(inhibited=self.needs_neutral)
+         if brake > 0.0:
+-            out.braking = True
+-            self.cmd = max(0.0, self.cmd - c.BRAKE_RATE * brake * dt)
+-
+-            # Skid detection: rear wheels locking makes the car spin.
+-            # Allowed yaw grows with steering, because turning is meant to rotate the car.
+-            limit = c.ABS_YAW_LIMIT_DPS * (1.0 + 2.0 * abs(steer_in))
+-            if imu_ok and abs(yaw_rate) > limit:
+-                self.release_until = now + c.ABS_RELEASE_S
+-
+-            def pulse(offset):
+-                # brake ON-time inside each cycle is proportional to L2
+-                phase = (now / c.ABS_PERIOD_S + offset) % 1.0
+-                return phase < brake * c.ABS_MAX_DUTY
+-
+-            if now < self.release_until:
+-                apply_l = apply_r = False
+-                out.abs_release = True
+-            else:
+-                # With 2 motors the right wheel pulses half a cycle later, so
+-                # at least one rear wheel is usually rolling = more stability.
+-                apply_l = pulse(0.0)
+-                apply_r = pulse(0.5 if c.DUAL_REAR_MOTORS else 0.0)
+-
+-            roll = self.cmd * c.ABS_RELEASE_MATCH if c.ESC_HAS_BRAKE else 0.0
+-            motor_l = 0.0 if apply_l else roll      # 0 = ESC brake (or coast)
+-            motor_r = 0.0 if apply_r else roll
+-
+-        # ---------- ACCELERATE / SLOW COAST-DOWN ----------
++            # Never pulse propulsion while the driver is asking to stop.
++            return self._stop(braking=True)
++
++        cap = self.max_cmd()
++        target = throttle * cap
++        if target > self.cmd:
++            self.cmd = min(target, self.cmd + c.ACCEL_RATE * dt)
+         else:
+-            target = throttle * self.max_cmd()           # proportional + limiter
+-            if target > self.cmd:
+-                self.cmd = min(target, self.cmd + c.ACCEL_RATE * dt)
+-            else:
+-                self.cmd = max(target, self.cmd - c.COAST_RATE * dt)
+-            motor_l = motor_r = self.cmd
+-
+-        # ---------- GYRO STRAIGHT-LINE ASSIST ----------
+-        if (c.ASSIST_ENABLED and imu_ok and steer_in == 0.0
+-                and self.cmd > c.ASSIST_MIN_SPEED):
+-            self.heading += yaw_rate * dt
+-            # turned left (positive) -> steer right (positive), and vice versa
++            self.cmd = max(target, self.cmd - c.COAST_RATE * dt)
++        self.cmd = min(self.cmd, cap)  # a lower preset takes effect immediately
++        out = Outputs(speed_cmd=self.cmd)
++
++        if (c.ASSIST_ENABLED and imu_ok and math.isfinite(yaw_rate)
++                and steer_in == 0.0 and self.cmd > c.ASSIST_MIN_SPEED):
++            # Bound heading to avoid accumulating correction indefinitely at saturation.
++            limit = c.ASSIST_MAX / c.ASSIST_KP if c.ASSIST_KP > 0.0 else 0.0
++            self.heading = clamp(self.heading + yaw_rate * dt, -limit, limit)
+             out.assist = clamp(c.ASSIST_KP * self.heading + c.ASSIST_KD * yaw_rate,
+                                -c.ASSIST_MAX, c.ASSIST_MAX)
+         else:
+-            self.heading = 0.0       # driver is steering: new heading is the target
++            self.heading = 0.0
+         out.steer = clamp(steer_in + out.assist, -1.0, 1.0)
+-
+-        # ---------- OUTER WHEEL FASTER IN TURNS (needs 2 motors) ----------
+-        if c.DUAL_REAR_MOTORS:
+-            # steer < 0 (left):  left wheel slower, right wheel faster
+-            # steer > 0 (right): left wheel faster, right wheel slower
+-            motor_l = self._vector(motor_l, 1.0 + c.TV_GAIN * out.steer)
+-            motor_r = self._vector(motor_r, 1.0 - c.TV_GAIN * out.steer)
+-        else:
+-            motor_l = motor_r = max(motor_l, motor_r)
+-        out.motor_left, out.motor_right = motor_l, motor_r
+-
+-        out.speed_cmd = self.cmd
++        out.motor_left, out.motor_right = mix_differential(
++            self.cmd, out.steer, c.DIFFERENTIAL_GAIN, cap,
++            c.LEFT_MOTOR_TRIM, c.RIGHT_MOTOR_TRIM)
+         return out
+diff --git a/controller.py b/controller.py
+index 0c91e5a..b071782 100644
+--- a/controller.py
++++ b/controller.py
+@@ -70,8 +70,9 @@ class DualSense:
+                     info = dev.absinfo(code)
+                     self._ranges[code] = (info.min, info.max)
+                     self._apply(code, info.value)
+-                self.name = dev.name
+-                self.connected = True
++                with self._lock:
++                    self.name = dev.name
++                    self.connected = True
+                 print(f"[PAD] Connected: {dev.name}")
+                 for ev in dev.read_loop():
+                     if ev.type == ecodes.EV_ABS and ev.code in self._ranges:
+@@ -85,14 +86,15 @@ class DualSense:
+             except OSError:
+                 pass
+             finally:
+-                self.connected = False
+                 with self._lock:
++                    self.connected = False
++                    self._presses.clear()
+                     self.steer = self.throttle = self.brake = 0.0
+                 try:
+                     dev.close()
+                 except Exception:
+                     pass
+-                print("[PAD] Controller disconnected - failsafe braking")
++                print("[PAD] Controller disconnected - zero drive; release both triggers to rearm")
+             time.sleep(0.5)
+ 
+     # ---------- used by main.py ----------
+diff --git a/emergency_stop.py b/emergency_stop.py
+index 1d9008c..0740b74 100644
+--- a/emergency_stop.py
++++ b/emergency_stop.py
+@@ -1,13 +1,22 @@
+ #!/usr/bin/env python3
+-"""Forces motor STOP and steering CENTRE. Used by the autostart service if
+-main.py ever crashes. You can also run it by hand: sudo python3 emergency_stop.py"""
++"""Command BOTH front ESCs to zero drive; do not touch the old servo channel."""
+ import config as cfg
+ from pwm import PWMChannel, find_chip
+ 
+-chip = find_chip(cfg.PWM_CHIP)
+-PWMChannel(chip, cfg.ESC_LEFT_CHANNEL, cfg.PWM_FREQUENCY_HZ).set_pulse_us(cfg.ESC_MIN_US)
+-if cfg.DUAL_REAR_MOTORS:
+-    PWMChannel(chip, cfg.ESC_RIGHT_CHANNEL, cfg.PWM_FREQUENCY_HZ).set_pulse_us(cfg.ESC_MIN_US)
+-PWMChannel(chip, cfg.SERVO_CHANNEL, cfg.PWM_FREQUENCY_HZ).set_pulse_us(
+-    cfg.SERVO_CENTER_US + cfg.STEER_TRIM_US)
+-print("Motor stopped, steering centred.")
++
++def main():
++    chip = find_chip(cfg.PWM_CHIP)
++    errors = []
++    for channel in (cfg.ESC_LEFT_CHANNEL, cfg.ESC_RIGHT_CHANNEL):
++        try:
++            PWMChannel(chip, channel, cfg.PWM_FREQUENCY_HZ).set_pulse_us(cfg.ESC_MIN_US)
++        except Exception as exc:
++            errors.append(exc)
++            print(f"Could not stop channel {channel}: {exc}")
++    if errors:
++        raise SystemExit(1)
++    print("Both front ESCs commanded to zero drive (coast, unless ESC braking is enabled).")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/main.py b/main.py
+index e508ecf..8e24cef 100644
+--- a/main.py
++++ b/main.py
+@@ -1,31 +1,14 @@
+ #!/usr/bin/env python3
+-"""
+-F1 MODEL CAR - MAIN PROGRAM
+-Run with:   sudo python3 main.py
+-Options:    sudo python3 main.py --no-imu    (drive without the gyro)
+-Stop with:  Ctrl + C   (motor stops, steering centres)
+-"""
++"""Front differential drive: sudo python3 main.py [--no-imu]."""
+ import signal
+ import sys
+ import time
+ 
+ import config as cfg
++from actuators import FrontDrive
+ from control import CarController
+-from controller import DualSense
+-from pwm import PWMChannel, find_chip
+ 
+-LEVEL_COLOURS = [(0, 255, 0), (255, 140, 0), (255, 0, 0)]  # green, orange, red
+-
+-
+-def motor_to_us(m):
+-    if m < cfg.ESC_START_DEADBAND:
+-        return cfg.ESC_MIN_US
+-    return cfg.ESC_MIN_US + min(m, 1.0) * (cfg.ESC_MAX_US - cfg.ESC_MIN_US)
+-
+-
+-def steer_to_us(s):
+-    sign = -1.0 if cfg.SERVO_REVERSED else 1.0
+-    return cfg.SERVO_CENTER_US + cfg.STEER_TRIM_US + sign * s * cfg.SERVO_RANGE_US
++LEVEL_COLOURS = [(0, 255, 0), (255, 140, 0), (255, 0, 0)]
+ 
+ 
+ def _sigterm(*_):
+@@ -33,111 +16,82 @@ def _sigterm(*_):
+ 
+ 
+ def main():
+-    use_imu = "--no-imu" not in sys.argv
+-    signal.signal(signal.SIGTERM, _sigterm)
+-
+-    print("=== F1 car starting ===")
+-    chip = find_chip(cfg.PWM_CHIP)
+-    print(f"[PWM] using {chip}")
+-    esc = PWMChannel(chip, cfg.ESC_LEFT_CHANNEL, cfg.PWM_FREQUENCY_HZ)
+-    esc_r = (PWMChannel(chip, cfg.ESC_RIGHT_CHANNEL, cfg.PWM_FREQUENCY_HZ)
+-             if cfg.DUAL_REAR_MOTORS else None)
+-    servo = PWMChannel(chip, cfg.SERVO_CHANNEL, cfg.PWM_FREQUENCY_HZ)
++    from controller import DualSense
+ 
++    car = CarController(cfg)  # validate settings before touching hardware
++    signal.signal(signal.SIGTERM, _sigterm)
++    print(f"=== RedFormula FRONT differential drive | mass {cfg.CAR_MASS_KG:.2f} kg ===")
++    drive = FrontDrive(cfg)
++    imu = None
+     try:
+-        # ---- arm ESC + centre steering ----
+-        esc.set_pulse_us(cfg.ESC_MIN_US)
+-        if esc_r:
+-            esc_r.set_pulse_us(cfg.ESC_MIN_US)
+-        servo.set_pulse_us(steer_to_us(0.0))
+-        print(f"[ESC] arming for {cfg.ESC_ARM_SECONDS}s (listen for the beeps)...")
+-        arm_end = time.time() + cfg.ESC_ARM_SECONDS
+-
+-        # ---- gyro ----
+-        imu = None
+-        if use_imu:
++        print(f"[ESC] arming at zero drive for at least {cfg.ESC_ARM_SECONDS}s...")
++        arm_end = time.monotonic() + cfg.ESC_ARM_SECONDS
++        if "--no-imu" not in sys.argv:
+             try:
+                 from imu import MPU6050
+                 imu = MPU6050(cfg.I2C_BUS, cfg.IMU_ADDRESS)
+-                print("[IMU] calibrating - DO NOT touch the car...")
++                print("[IMU] calibrating - keep the car still...")
+                 imu.calibrate(cfg.GYRO_CAL_SECONDS)
+-                print("[IMU] ready")
+-            except Exception as e:
+-                print(f"[IMU] not available ({e}). Driving without assist/ABS skid check.")
++            except Exception as exc:
++                print(f"[IMU] unavailable ({exc}); driving without gyro assist.")
++                if imu is not None:
++                    imu.bus.close()
+                 imu = None
+-        while time.time() < arm_end:
++        while time.monotonic() < arm_end:
+             time.sleep(0.05)
+ 
+         pad = DualSense(cfg)
+-        car = CarController(cfg)
+-        print("[PAD] waiting for controller (press the PS button)...")
+-        print("R2 = go, L2 = brake, left stick = steer, Circle/Square = rpm limit")
+-
++        print("R2 = drive, L2 = zero drive, left stick = differential steering")
++        print("Circle/Square = estimated RPM preset (NOT a measured speed limit)")
++        print("Release BOTH triggers to enable drive after startup/reconnection/fault.")
+         period = 1.0 / cfg.LOOP_HZ
+         last = next_t = time.perf_counter()
+-        last_print = 0.0
+-        last_level = -1
+-        imu_errors = 0
+-
++        last_print, last_level, imu_errors = 0.0, -1, 0
+         while True:
+             now = time.perf_counter()
+-            dt = min(now - last, 0.05)
+-            last = now
+-
++            dt, last = now - last, now
+             steer, throttle, brake, connected, presses = pad.read()
+-            for p in presses:
+-                car.change_level(p)
+-            if car.level != last_level and connected:
+-                last_level = car.level
+-                pad.set_lightbar(*LEVEL_COLOURS[car.level % len(LEVEL_COLOURS)])
+-                print(f"[LIMIT] {car.rpm_limit()} rpm")
++            if connected:
++                for step in presses:
++                    car.change_level(step)
++                if car.level != last_level:
++                    last_level = car.level
++                    pad.set_lightbar(*LEVEL_COLOURS[car.level % len(LEVEL_COLOURS)])
++                    print(f"[PRESET] ~{car.rpm_limit()} motor rpm; throttle cap {car.max_cmd():.1%}")
+ 
+             yaw, imu_ok = 0.0, False
+             if imu is not None:
+                 try:
+                     _, gyro = imu.read()
+-                    yaw = gyro[cfg.YAW_AXIS] * cfg.YAW_SIGN
+-                    imu_ok = True
++                    yaw, imu_ok = gyro[cfg.YAW_AXIS] * cfg.YAW_SIGN, True
+                     imu_errors = 0
+                 except OSError:
+                     imu_errors += 1
+                     if imu_errors == 10:
+-                        print("[IMU] read errors - check the 4 gyro wires")
+-
++                        print("[IMU] read errors - check the gyro wiring")
+             out = car.update(steer, throttle, brake, connected, yaw, imu_ok, dt, now)
+-
+-            servo.set_pulse_us(steer_to_us(out.steer))
+-            if esc_r:
+-                esc.set_pulse_us(motor_to_us(out.motor_left))
+-                esc_r.set_pulse_us(motor_to_us(out.motor_right * cfg.RIGHT_MOTOR_TRIM))
+-            else:
+-                esc.set_pulse_us(motor_to_us(out.motor_left))
+-
++            drive.write(out.motor_left, out.motor_right)  # trim already applied inside cap
+             if now - last_print > 1.0 / cfg.STATUS_PRINT_HZ:
+                 last_print = now
+-                state = ("ABS-RELEASE" if out.abs_release else
+-                         "BRAKE" if out.braking else "DRIVE")
+-                print(f"{'PAD' if connected else 'NO-PAD'} {state:11s} "
+-                      f"limit={car.rpm_limit()} speed={out.speed_cmd*100:5.1f}% "
+-                      f"L={out.motor_left*100:5.1f}% R={out.motor_right*100:5.1f}% "
++                state = "INHIBITED" if out.inhibited else "ZERO-DRIVE" if out.braking else "DRIVE"
++                print(f"{'PAD' if connected else 'NO-PAD'} {state:10s} "
++                      f"base={out.speed_cmd:5.1%} L={out.motor_left:5.1%} R={out.motor_right:5.1%} "
+                       f"steer={out.steer:+.2f} assist={out.assist:+.3f} yaw={yaw:+6.1f}")
+-
+             next_t += period
+-            sleep = next_t - time.perf_counter()
+-            if sleep > 0:
+-                time.sleep(sleep)
++            delay = next_t - time.perf_counter()
++            if delay > 0:
++                time.sleep(delay)
+             else:
+                 next_t = time.perf_counter()
+-
+     except KeyboardInterrupt:
+         print("\nStopping...")
+     finally:
+-        esc.set_pulse_us(cfg.ESC_MIN_US)
+-        if esc_r:
+-            esc_r.set_pulse_us(cfg.ESC_MIN_US)
+-        servo.set_pulse_us(steer_to_us(0.0))
+-        time.sleep(0.3)
+-        print("Motor stopped, steering centred. Bye!")
++        errors = drive.stop()
++        if imu is not None:
++            imu.bus.close()
++        if errors:
++            raise RuntimeError("Could not send zero drive to every ESC")
++        print("Both front ESCs commanded to zero drive. The car may still coast.")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/physics.py b/physics.py
+new file mode 100644
+index 0000000..e1207da
+--- /dev/null
++++ b/physics.py
+@@ -0,0 +1,93 @@
++"""Auditable SI calculations, separate from open-loop ESC commands.
++
++Ideal differential kinematics are a reference ONLY for fixed-rear-wheel skid
++steering. Straight-line load estimates exclude tyre scrub, aero drag, rotating
++inertia and load transfer. Never infer actual RPM/torque from PWM duty alone.
++"""
++import math
++
++GRAVITY_M_S2 = 9.80665
++
++
++def _finite(**values):
++    for name, value in values.items():
++        if not math.isfinite(value):
++            raise ValueError(f"{name} must be finite")
++
++
++def _positive(**values):
++    _finite(**values)
++    for name, value in values.items():
++        if value <= 0:
++            raise ValueError(f"{name} must be positive")
++
++
++def ideal_wheel_speeds(speed_m_s, yaw_rad_s, track_m):
++    """At front-axle midpoint: positive yaw = LEFT; signed wheel velocities."""
++    _finite(speed_m_s=speed_m_s, yaw_rad_s=yaw_rad_s)
++    _positive(track_m=track_m)
++    half_difference = yaw_rad_s * track_m / 2.0
++    return speed_m_s - half_difference, speed_m_s + half_difference
++
++
++def ideal_chassis_motion(left_m_s, right_m_s, track_m):
++    """Return (front-axle midpoint speed m/s, yaw rad/s, signed radius m).
++
++    Positive radius = left turn; straight or stationary => infinite radius.
++    This no-slip model is NOT an exact model of the four fixed wheels.
++    """
++    _finite(left_m_s=left_m_s, right_m_s=right_m_s)
++    _positive(track_m=track_m)
++    speed = (left_m_s + right_m_s) / 2.0
++    yaw = (right_m_s - left_m_s) / track_m
++    return speed, yaw, speed / yaw if yaw else math.inf
++
++
++def wheel_speed_from_motor_rpm(motor_rpm, wheel_radius_m, gear_ratio):
++    """gear_ratio = motor rev / wheel rev; no-slip wheel rim speed in m/s."""
++    _finite(motor_rpm=motor_rpm)
++    _positive(wheel_radius_m=wheel_radius_m, gear_ratio=gear_ratio)
++    return motor_rpm * (2.0 * math.pi / 60.0) * wheel_radius_m / gear_ratio
++
++
++def straight_line_load(mass_kg, acceleration_m_s2, wheel_radius_m, gear_ratio,
++                       efficiency, rolling_coefficient=0.0, slope_deg=0.0):
++    """Forward, level/uphill acceleration with equal force sharing by 2 motors.
++
++    Returns (total traction N, wheel torque EACH N.m, motor torque EACH N.m).
++    rolling_coefficient=0 means IDEAL calculation, not zero measured resistance.
++    """
++    _positive(mass_kg=mass_kg, wheel_radius_m=wheel_radius_m, gear_ratio=gear_ratio)
++    _finite(acceleration_m_s2=acceleration_m_s2, efficiency=efficiency,
++            rolling_coefficient=rolling_coefficient, slope_deg=slope_deg)
++    if not (acceleration_m_s2 >= 0 and rolling_coefficient >= 0
++            and 0 < efficiency <= 1 and 0 <= slope_deg < 90):
++        raise ValueError("Require a>=0, Crr>=0, 0<efficiency<=1 and 0<=slope<90 degrees")
++    slope = math.radians(slope_deg)
++    force = mass_kg * (acceleration_m_s2 + GRAVITY_M_S2 * (
++        rolling_coefficient * math.cos(slope) + math.sin(slope)))
++    wheel_torque = force * wheel_radius_m / 2.0
++    return force, wheel_torque, wheel_torque / (gear_ratio * efficiency)
++
++
++def drive_yaw_moment(left_force_n, right_force_n, track_m):
++    """Applied front-wheel yaw moment, positive LEFT; excludes tyre resistance."""
++    _finite(left_force_n=left_force_n, right_force_n=right_force_n)
++    _positive(track_m=track_m)
++    return (right_force_n - left_force_n) * track_m / 2.0
++
++
++if __name__ == "__main__":
++    import config as cfg
++    print(f"Mass: {cfg.CAR_MASS_KG:.3f} kg")
++    print(f"Weight: {cfg.CAR_MASS_KG * GRAVITY_M_S2:.5f} N")
++    print(f"Ideal straight-line force at 1 m/s^2: {cfg.CAR_MASS_KG:.3f} N (before losses)")
++    if all(getattr(cfg, name) is not None for name in
++           ("FRONT_TRACK_M", "WHEEL_RADIUS_M", "GEAR_RATIO")):
++        _positive(track_m=cfg.FRONT_TRACK_M)
++        for rpm in cfg.RPM_LEVELS:
++            speed = wheel_speed_from_motor_rpm(rpm, cfg.WHEEL_RADIUS_M, cfg.GEAR_RATIO)
++            print(f"IF measured motor speed = {rpm} rpm: ideal wheel rim speed = {speed:.3f} m/s")
++    else:
++        print("Geometry not measured: no numeric vehicle speed or turn radius reported.")
++    print("Fixed rear wheels require tyre scrub; actual turning must be measured.")
+diff --git a/pwm.py b/pwm.py
+index 2b53664..85c3822 100644
+--- a/pwm.py
++++ b/pwm.py
+@@ -50,7 +50,7 @@ def find_chip(preferred=None):
+     if not chips:
+         raise RuntimeError(
+             "No PWM chips found. Add the dtoverlay line to "
+-            "/boot/firmware/config.txt and reboot (README step 5).")
++            "/boot/firmware/config.txt and reboot (README hardware setup).")
+     for chip, real, _ in chips:
+         if RP1_PWM0_ADDRESS in real:
+             return chip
+@@ -63,7 +63,7 @@ def find_chip(preferred=None):
+ 
+ 
+ class PWMChannel:
+-    """One RC output (ESC or servo). Pulse width is set in microseconds."""
++    """One RC ESC output. Pulse width is set in microseconds."""
+ 
+     def __init__(self, chip_path, channel, freq_hz=50):
+         self.channel = channel
+diff --git a/test_logic.py b/test_logic.py
+index 158bedf..7b4a590 100644
+--- a/test_logic.py
++++ b/test_logic.py
+@@ -1,76 +1,11 @@
+ #!/usr/bin/env python3
+-"""Tests the car's brain WITHOUT any hardware (runs on a laptop too):
+-    python3 test_logic.py
+-"""
+-import types
+-import config
+-from control import CarController
+-
+-DT = 0.01
+-
+-
+-def run(car, secs, steer=0, thr=0, brk=0, yaw=0.0, connected=True, t0=0.0, every=0.5):
+-    t, log = t0, []
+-    n = int(round(secs / DT))
+-    for i in range(n):
+-        out = car.update(steer, thr, brk, connected, yaw, True, DT, t)
+-        if i % int(every / DT) == 0 or i == n - 1:
+-            log.append((round(t, 2), out))
+-        t += DT
+-    return t, log
+-
+-
+-def show(title, log):
+-    print(f"\n--- {title} ---")
+-    for t, o in log:
+-        print(f"t={t:5.2f}s speed={o.speed_cmd*100:5.1f}% motorL={o.motor_left*100:5.1f}% "
+-              f"motorR={o.motor_right*100:5.1f}% steer={o.steer:+.3f} assist={o.assist:+.3f}"
+-              f"{' BRAKE' if o.braking else ''}{' ABS-RELEASE' if o.abs_release else ''}")
+-
+-
+-car = CarController(config)
+-print(f"Full-speed rpm at {config.BATTERY_CELLS}S: {car.full_rpm:.0f}")
+-for lvl in range(3):
+-    car.level = lvl
+-    print(f"  limit {car.rpm_limit()} rpm -> max motor {car.max_cmd()*100:.1f}%")
+-car.level = 1
+-
+-t, log = run(car, 2.0, thr=1.0); show("Full R2 at 6000 rpm limit", log)
+-t, log = run(car, 3.0, thr=0.0, t0=t); show("R2 released -> slow coast-down", log)
+-
+-car = CarController(config); car.level = 2
+-t, _ = run(car, 2.0, thr=1.0)
+-config.ESC_HAS_BRAKE = True   # pulsing is only visible with a brake-enabled ESC
+-t, log = run(car, 0.08, brk=0.5, t0=t, every=0.01); show("Half L2 (brake ESC): each wheel braked ~42% of the cycle, left/right offset", log)
+-config.ESC_HAS_BRAKE = False
+-t, log = run(car, 0.3, brk=1.0, yaw=120, t0=t, every=0.05); show("Rear sliding (yaw 120 deg/s) -> ABS releases", log)
+-
+-car = CarController(config); car.level = 1
+-t, _ = run(car, 1.5, thr=0.8)
+-t, log = run(car, 1.0, thr=0.8, yaw=8.0, t0=t, every=0.25); show("Car drifting left 8 deg/s -> assist steers right (max 0.15)", log)
+-
+-car = CarController(config); car.level = 1
+-t, _ = run(car, 1.0, thr=0.6)
+-t, log = run(car, 0.2, thr=0.6, steer=-0.7, t0=t); show("Turning LEFT -> right wheel faster", log)
+-t, log = run(car, 0.2, thr=0.6, steer=+0.7, t0=t); show("Turning RIGHT -> left wheel faster", log)
+-car = CarController(config); car.level = 1
+-t, _ = run(car, 1.5, thr=1.0)
+-t, log = run(car, 1.0, connected=False, t0=t, every=0.25); show("Controller lost -> failsafe brake", log)
+-
+-# automatic checks
+-car = CarController(config); car.level = 0
+-_, log = run(car, 2, thr=1.0)
+-assert abs(log[-1][1].speed_cmd - car.max_cmd()) < 1e-9, "limiter failed"
+-_, log = run(car, 1.0, thr=0.0, t0=2)
+-assert log[-1][1].speed_cmd > 0.0, "coast-down too fast"
+-car = CarController(config); car.level = 1
+-_, log = run(car, 1.0, thr=0.6, steer=-0.7)
+-o = log[-1][1]
+-assert o.motor_right > o.motor_left, "left turn: right wheel must be faster"
+-_, log = run(car, 0.5, thr=0.6, steer=0.7, t0=1)
+-o = log[-1][1]
+-assert o.motor_left > o.motor_right, "right turn: left wheel must be faster"
+-_, log = run(car, 0.5, thr=1.0, steer=-1.0, t0=2)
+-o = log[-1][1]
+-assert o.motor_right <= car.max_cmd() + 1e-9, "outer wheel exceeded rpm limit"
+-print("\nALL CHECKS PASSED")
++"""Run hardware-free control, calculation and mocked-output regression tests."""
++from pathlib import Path
++import unittest
++
++if __name__ == '__main__':
++    suite = unittest.defaultTestLoader.discover(str(Path(__file__).parent / 'tests'))
++    result = unittest.TextTestRunner(verbosity=2).run(suite)
++    if not result.wasSuccessful():
++        raise SystemExit(1)
++    print('\nALL CHECKS PASSED (software/mocked hardware only)')
+diff --git a/test_motor.py b/test_motor.py
+index f94cbb2..2083430 100644
+--- a/test_motor.py
++++ b/test_motor.py
+@@ -1,35 +1,38 @@
+ #!/usr/bin/env python3
+-"""Spins each motor gently, one at a time.  !!! REAR WHEELS IN THE AIR !!!
+-sudo python3 test_motor.py   (Ctrl+C stops instantly)
+-Check: (1) the LEFT wheel spins first, then the RIGHT one.
+-       (2) BOTH spin in the direction that would push the car FORWARD.
+-           Wrong direction? Swap ANY two of that motor's three wires."""
++"""Bench-test LEFT FRONT then RIGHT FRONT motor at up to 10% command.
++ALL wheels lifted; no propellers. sudo python3 test_motor.py
++Both must turn the wheels FORWARD. Disconnect battery before swapping any
++ two motor phase wires to reverse a motor. Do not swap ESC power polarity.
++"""
+ import time
+ import config as cfg
+-from pwm import PWMChannel, find_chip
++from actuators import FrontDrive
++from control import validate_config
+ 
+-chip = find_chip(cfg.PWM_CHIP)
+-escs = [("LEFT", PWMChannel(chip, cfg.ESC_LEFT_CHANNEL, cfg.PWM_FREQUENCY_HZ))]
+-if cfg.DUAL_REAR_MOTORS:
+-    escs.append(("RIGHT", PWMChannel(chip, cfg.ESC_RIGHT_CHANNEL, cfg.PWM_FREQUENCY_HZ)))
+-span = cfg.ESC_MAX_US - cfg.ESC_MIN_US
+-try:
+-    for _, e in escs:
+-        e.set_pulse_us(cfg.ESC_MIN_US)
+-    print("Arming 3 s...")
+-    time.sleep(3)
+-    for name, e in escs:
+-        print(f"--- {name} motor ---")
+-        for pct in range(0, 11):                 # ramp to 10 %
+-            e.set_pulse_us(cfg.ESC_MIN_US + span * pct / 100)
+-            time.sleep(0.3)
+-        time.sleep(2)
+-        e.set_pulse_us(cfg.ESC_MIN_US)
+-        time.sleep(1.5)
+-    print("Done.")
+-except KeyboardInterrupt:
+-    pass
+-finally:
+-    for _, e in escs:
+-        e.set_pulse_us(cfg.ESC_MIN_US)
+-    print("Stopped.")
++
++def main():
++    validate_config(cfg)
++    input("ALL wheels lifted and clear? Press Enter...")
++    drive = FrontDrive(cfg)
++    try:
++        time.sleep(cfg.ESC_ARM_SECONDS)
++        for side in (0, 1):
++            print(f"Testing {'LEFT' if side == 0 else 'RIGHT'} FRONT motor")
++            for pct in range(11):
++                commands = [0.0, 0.0]
++                commands[side] = pct / 100.0
++                drive.write(*commands)
++                time.sleep(0.3)
++            time.sleep(2)
++            drive.stop()
++            time.sleep(1.5)
++    except KeyboardInterrupt:
++        pass
++    finally:
++        if drive.stop():
++            raise RuntimeError("Could not send minimum to every ESC")
++        print("Both front ESCs commanded to zero drive.")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/test_servo.py b/test_servo.py
+deleted file mode 100644
+index 39d7d7e..0000000
+--- a/test_servo.py
++++ /dev/null
+@@ -1,24 +0,0 @@
+-#!/usr/bin/env python3
+-"""Finds steering centre and limits.  sudo python3 test_servo.py
+-Type a pulse in microseconds (e.g. 1500) and press Enter. Type q to quit.
+-Find: the pulse where wheels point straight (SERVO_CENTER_US), and how far you
+-can go each way before the wheels hit anything (SERVO_RANGE_US)."""
+-import config as cfg
+-from pwm import PWMChannel, find_chip
+-
+-servo = PWMChannel(find_chip(cfg.PWM_CHIP), cfg.SERVO_CHANNEL, cfg.PWM_FREQUENCY_HZ)
+-servo.set_pulse_us(cfg.SERVO_CENTER_US)
+-print(f"Servo at {cfg.SERVO_CENTER_US} us. Change in small steps (10-20 us)!")
+-while True:
+-    txt = input("pulse us (900-2100, q=quit): ").strip().lower()
+-    if txt == "q":
+-        break
+-    try:
+-        us = int(txt)
+-    except ValueError:
+-        continue
+-    if 900 <= us <= 2100:
+-        servo.set_pulse_us(us)
+-    else:
+-        print("out of safe range")
+-servo.set_pulse_us(cfg.SERVO_CENTER_US)
+diff --git a/tests/test_actuators.py b/tests/test_actuators.py
+new file mode 100644
+index 0000000..5833b45
+--- /dev/null
++++ b/tests/test_actuators.py
+@@ -0,0 +1,66 @@
++import contextlib
++import io
++import unittest
++from unittest.mock import patch
++import config
++import actuators
++import emergency_stop
++
++
++class FakePWM:
++    instances = []
++    fail_creation = None
++
++    def __init__(self, chip, channel, freq):
++        if channel == self.fail_creation:
++            raise OSError('creation failed')
++        self.channel, self.pulses, self.fail = channel, [], False
++        self.instances.append(self)
++
++    def set_pulse_us(self, pulse):
++        self.pulses.append(pulse)
++        if self.fail:
++            raise OSError('write failed')
++
++
++class ActuatorTests(unittest.TestCase):
++    def setUp(self):
++        FakePWM.instances, FakePWM.fail_creation = [], None
++        self.enterContext(patch.object(actuators, 'PWMChannel', FakePWM))
++        self.enterContext(patch.object(actuators, 'find_chip', return_value='/fake'))
++        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
++
++    def test_only_front_esc_channels_and_pulse_mapping(self):
++        drive = actuators.FrontDrive(config)
++        self.assertEqual([x.channel for x in FakePWM.instances], [0, 2])
++        drive.write(.2, .4)
++        self.assertEqual([x.pulses[-1] for x in FakePWM.instances], [1200, 1400])
++        drive.stop()
++        self.assertEqual([x.pulses[-1] for x in FakePWM.instances], [1000, 1000])
++
++    def test_nonfinite_and_deadband_zero_drive(self):
++        for command in (float('nan'), float('inf'), -1, 0, .019):
++            self.assertEqual(actuators.motor_to_us(command, config), 1000)
++        self.assertEqual(actuators.motor_to_us(2, config), 2000)
++
++    def test_write_failure_still_stops_other_motor(self):
++        drive = actuators.FrontDrive(config)
++        FakePWM.instances[0].fail = True
++        with self.assertRaises(OSError):
++            drive.write(.5, .5)
++        self.assertEqual(FakePWM.instances[1].pulses[-1], 1000)
++
++    def test_partial_initialization_stops_first_motor(self):
++        FakePWM.fail_creation = 2
++        with self.assertRaises(OSError):
++            actuators.FrontDrive(config)
++        self.assertEqual(FakePWM.instances[0].pulses, [1000, 1000])
++
++    def test_emergency_stop_attempts_second_if_first_creation_fails(self):
++        FakePWM.fail_creation = 0
++        with patch.object(emergency_stop, 'PWMChannel', FakePWM), \
++             patch.object(emergency_stop, 'find_chip', return_value='/fake'):
++            with self.assertRaises(SystemExit):
++                emergency_stop.main()
++        self.assertEqual(FakePWM.instances[0].channel, 2)
++        self.assertEqual(FakePWM.instances[0].pulses[-1], 1000)
+diff --git a/tests/test_control.py b/tests/test_control.py
+new file mode 100644
+index 0000000..8020912
+--- /dev/null
++++ b/tests/test_control.py
+@@ -0,0 +1,169 @@
++import math
++import random
++import types
++import unittest
++
++import config
++from control import CarController, mix_differential
++
++
++def settings(**changes):
++    values = {k: v for k, v in vars(config).items() if k.isupper()}
++    values.update(changes)
++    return types.SimpleNamespace(**values)
++
++
++class ControlTests(unittest.TestCase):
++    def setUp(self):
++        self.car = CarController(settings())
++        self.now = 0.0
++        self.tick()  # neutral rearm
++
++    def tick(self, steer=0, throttle=0, brake=0, connected=True, yaw=0, imu=True, dt=.01):
++        self.now += .01
++        return self.car.update(steer, throttle, brake, connected, yaw, imu, dt, self.now)
++
++    def settle(self, **kwargs):
++        for _ in range(200):
++            result = self.tick(**kwargs)
++        return result
++
++    def test_startup_requires_released_triggers(self):
++        self.car = CarController(settings())
++        self.assertTrue(self.tick(throttle=1).inhibited)
++        self.assertEqual(self.tick(throttle=1).motor_left, 0)
++        self.tick()
++        self.assertGreater(self.tick(throttle=1).motor_left, 0)
++
++    def test_straight_equal_and_capped(self):
++        out = self.settle(throttle=1)
++        self.assertAlmostEqual(out.motor_left, self.car.max_cmd())
++        self.assertEqual(out.motor_left, out.motor_right)
++        self.assertAlmostEqual(self.car.max_cmd(), 3000 / 12600)
++
++    def test_turn_sign_and_full_throttle_ratio(self):
++        left = self.settle(throttle=1, steer=-1)
++        self.assertGreater(left.motor_right, left.motor_left)
++        self.assertAlmostEqual(left.motor_left / left.motor_right, .4 / 1.6)
++        right = self.settle(throttle=1, steer=1)
++        self.assertAlmostEqual(right.motor_left, left.motor_right)
++        self.assertAlmostEqual(right.motor_right, left.motor_left)
++
++    def test_no_throttle_no_pivot(self):
++        for steer in (-1, 1):
++            out = self.settle(steer=steer)
++            self.assertEqual((out.motor_left, out.motor_right), (0, 0))
++
++    def test_gain_one_stops_inner_motor(self):
++        self.car = CarController(settings(DIFFERENTIAL_GAIN=1))
++        self.tick()
++        out = self.settle(throttle=1, steer=-1)
++        self.assertEqual(out.motor_left, 0)
++        self.assertGreater(out.motor_right, 0)
++
++    def test_trim_cannot_exceed_cap_and_preserves_ratio(self):
++        left, right = mix_differential(.5, -.5, .6, .5, 1, 1.2)
++        self.assertAlmostEqual(right, .5)
++        self.assertAlmostEqual(left / right, .7 / (1.3 * 1.2))
++
++    def test_lower_preset_immediately_caps_both_motors(self):
++        self.car.change_level(2)
++        self.settle(throttle=1, steer=1)
++        self.car.change_level(-2)
++        out = self.tick(throttle=1, steer=1)
++        self.assertLessEqual(max(out.motor_left, out.motor_right), self.car.max_cmd())
++        self.assertLessEqual(out.speed_cmd, self.car.max_cmd())
++
++    def test_brake_always_zero_even_with_throttle_yaw_and_steering(self):
++        self.settle(throttle=1)
++        for brake in (.05, .5, 1):
++            out = self.tick(throttle=1, steer=-1, brake=brake, yaw=500)
++            self.assertTrue(out.braking)
++            self.assertEqual((out.motor_left, out.motor_right, out.speed_cmd), (0, 0, 0))
++
++    def test_brake_clears_old_command(self):
++        self.settle(throttle=1)
++        self.tick(brake=1)
++        out = self.tick()
++        self.assertEqual((out.motor_left, out.motor_right), (0, 0))
++
++    def test_disconnect_stops_and_reconnect_requires_neutral(self):
++        self.settle(throttle=1)
++        out = self.tick(throttle=1, connected=False)
++        self.assertEqual((out.motor_left, out.motor_right), (0, 0))
++        self.assertTrue(self.tick(throttle=1).inhibited)
++        self.tick()
++        self.assertGreater(self.tick(throttle=1).motor_left, 0)
++
++    def test_overrun_zero_or_negative_dt_stops(self):
++        for dt in (0, -.01, .11):
++            self.tick()
++            self.settle(throttle=1)
++            out = self.tick(throttle=1, dt=dt)
++            self.assertTrue(out.inhibited)
++            self.assertEqual((out.motor_left, out.motor_right), (0, 0))
++
++    def test_nan_or_infinite_input_stops(self):
++        for name in ('steer', 'throttle', 'brake', 'dt'):
++            for value in (math.nan, math.inf, -math.inf):
++                self.tick()
++                out = self.tick(**{name: value})
++                self.assertTrue(out.inhibited)
++                self.assertEqual((out.motor_left, out.motor_right), (0, 0))
++
++    def test_bad_imu_disables_assist_without_nan_outputs(self):
++        for yaw in (math.nan, math.inf):
++            out = self.settle(throttle=1, yaw=yaw)
++            self.assertEqual(out.assist, 0)
++            self.assertTrue(math.isfinite(out.motor_left))
++        self.assertEqual(self.tick(throttle=1, yaw=10, imu=False).assist, 0)
++
++    def test_gyro_corrects_left_drift_to_right_and_resets_on_turn(self):
++        out = self.settle(throttle=.8, yaw=8)
++        self.assertGreater(out.assist, 0)
++        self.assertGreater(out.motor_left, out.motor_right)
++        self.assertLessEqual(out.assist, config.ASSIST_MAX)
++        self.assertEqual(self.tick(throttle=.8, steer=.8, yaw=8).assist, 0)
++        self.assertEqual(self.car.heading, 0)
++
++    def test_ramp_and_release(self):
++        out = self.tick(throttle=1)
++        self.assertAlmostEqual(out.speed_cmd, config.ACCEL_RATE * .01)
++        out = self.settle(throttle=1)
++        previous = out.speed_cmd
++        out = self.tick(throttle=0)
++        self.assertAlmostEqual(out.speed_cmd, previous - config.COAST_RATE * .01)
++        self.assertEqual(self.settle().speed_cmd, 0)
++
++    def test_level_bounds(self):
++        self.car.change_level(100)
++        self.assertEqual(self.car.level, len(config.RPM_LEVELS) - 1)
++        self.car.change_level(-100)
++        self.assertEqual(self.car.level, 0)
++
++    def test_invalid_configuration_rejected(self):
++        for changes in ({'DIFFERENTIAL_GAIN': 1.1}, {'DIFFERENTIAL_GAIN': 0},
++                        {'MOTOR_KV': 0}, {'RIGHT_MOTOR_TRIM': -1},
++                        {'STICK_DEADZONE': 1}, {'RPM_LEVELS': []},
++                        {'ESC_LEFT_CHANNEL': 2}, {'CAR_MASS_KG': math.nan},
++                        {'ESC_MAX_US': 500}, {'START_LEVEL': 3}):
++            with self.assertRaises(ValueError, msg=str(changes)):
++                CarController(settings(**changes))
++
++    def test_randomized_mixer_bounds_and_ratio(self):
++        rng = random.Random(29)
++        for _ in range(3000):
++            base, cap, gain = rng.random(), rng.random(), rng.random()
++            steer = rng.uniform(-1, 1)
++            lt, rt = rng.uniform(.5, 1.5), rng.uniform(.5, 1.5)
++            left, right = mix_differential(base, steer, gain, cap, lt, rt)
++            self.assertTrue(0 <= left <= cap and 0 <= right <= cap)
++            self.assertAlmostEqual(left / right, (1 + gain * steer) * lt / ((1 - gain * steer) * rt))
++
++    def test_mass_does_not_change_kinematic_mixer(self):
++        light, heavy = CarController(settings(CAR_MASS_KG=1.1)), CarController(settings(CAR_MASS_KG=2.2))
++        for car in (light, heavy):
++            car.update(0, 0, 0, True, 0, False, .01, 0)
++        a = light.update(1, 1, 0, True, 0, False, .01, .01)
++        b = heavy.update(1, 1, 0, True, 0, False, .01, .01)
++        self.assertEqual(a, b)
+diff --git a/tests/test_main.py b/tests/test_main.py
+new file mode 100644
+index 0000000..07241bf
+--- /dev/null
++++ b/tests/test_main.py
+@@ -0,0 +1,61 @@
++import contextlib
++import io
++import itertools
++import sys
++import types
++import unittest
++from unittest.mock import patch
++
++import main
++
++
++class MainIntegrationTests(unittest.TestCase):
++    def test_pad_to_two_outputs_and_shutdown(self):
++        # Real CarController, mocked controller/PWM/clock; no GPIO dependencies.
++        samples = iter([
++            (0, 0, 0, True, []),     # neutral rearm
++            (0, 1, 0, True, []),     # straight
++            (-1, 1, 0, True, []),    # left
++            (1, 1, 0, True, []),     # right
++            (1, 1, 1, True, []),     # L2 overrides throttle
++            (0, 1, 0, False, []),    # disconnect
++            (0, 1, 0, True, []),     # held throttle on reconnect
++            (0, 0, 0, True, []),     # neutral rearm
++            (0, 1, 0, True, []),     # drive again
++        ])
++        class Pad:
++            def __init__(self, cfg):
++                pass
++            def read(self):
++                try:
++                    return next(samples)
++                except StopIteration:
++                    raise KeyboardInterrupt
++            def set_lightbar(self, *rgb):
++                pass
++        class Drive:
++            def __init__(self, cfg):
++                self.commands, self.stopped = [], False
++            def write(self, left, right):
++                self.commands.append((left, right))
++            def stop(self):
++                self.stopped = True
++                return []
++        drive = Drive(main.cfg)
++        clock = itertools.count(0, .01)
++        with patch.dict(sys.modules, {'controller': types.SimpleNamespace(DualSense=Pad)}), \
++             patch.object(main, 'FrontDrive', return_value=drive), \
++             patch.object(main.cfg, 'ESC_ARM_SECONDS', 0), \
++             patch.object(main.time, 'perf_counter', side_effect=lambda: next(clock)), \
++             patch.object(main.time, 'sleep'), \
++             patch.object(main.signal, 'signal'), \
++             patch.object(sys, 'argv', ['main.py', '--no-imu']), \
++             contextlib.redirect_stdout(io.StringIO()):
++            main.main()
++        self.assertTrue(drive.stopped)
++        self.assertEqual(drive.commands[0], (0, 0))
++        self.assertEqual(drive.commands[1][0], drive.commands[1][1])
++        self.assertGreater(drive.commands[2][1], drive.commands[2][0])
++        self.assertGreater(drive.commands[3][0], drive.commands[3][1])
++        self.assertEqual(drive.commands[4:8], [(0, 0)] * 4)
++        self.assertGreater(drive.commands[8][0], 0)
+diff --git a/tests/test_physics.py b/tests/test_physics.py
+new file mode 100644
+index 0000000..c33ac85
+--- /dev/null
++++ b/tests/test_physics.py
+@@ -0,0 +1,61 @@
++import math
++import unittest
++from physics import (GRAVITY_M_S2, ideal_wheel_speeds, ideal_chassis_motion,
++                     wheel_speed_from_motor_rpm, straight_line_load, drive_yaw_moment)
++
++
++class PhysicsTests(unittest.TestCase):
++    def test_weight_1_1kg(self):
++        self.assertAlmostEqual(1.1 * GRAVITY_M_S2, 10.787315)
++
++    def test_ideal_turn_and_inverse(self):
++        # EXAMPLE geometry only: track 0.2m, midpoint speed 1m/s, left yaw 2rad/s.
++        left, right = ideal_wheel_speeds(1, 2, .2)
++        self.assertAlmostEqual(left, .8)
++        self.assertAlmostEqual(right, 1.2)
++        speed, yaw, radius = ideal_chassis_motion(left, right, .2)
++        self.assertAlmostEqual(speed, 1)
++        self.assertAlmostEqual(yaw, 2)
++        self.assertAlmostEqual(radius, .5)
++
++    def test_straight_and_stationary(self):
++        self.assertEqual(ideal_chassis_motion(1, 1, .2), (1, 0, math.inf))
++        self.assertEqual(ideal_chassis_motion(0, 0, .2), (0, 0, math.inf))
++
++    def test_inner_stopped_radius_half_track(self):
++        self.assertAlmostEqual(ideal_chassis_motion(0, 1, .2)[2], .1)
++
++    def test_gear_ratio_and_rpm_units(self):
++        # 6000 motor rpm / 10 = 600 wheel rpm = 10 rev/s, r = 0.03m.
++        self.assertAlmostEqual(wheel_speed_from_motor_rpm(6000, .03, 10), .6 * math.pi)
++
++    def test_equal_motor_load_for_1_1kg(self):
++        # Example: a=1m/s^2, r=.03m, G=10, eta=.8; losses Crr=0, level.
++        force, wheel, motor = straight_line_load(1.1, 1, .03, 10, .8)
++        self.assertAlmostEqual(force, 1.1)
++        self.assertAlmostEqual(wheel, .0165)
++        self.assertAlmostEqual(motor, .0020625)
++
++    def test_grade_and_rolling_load(self):
++        force, _, _ = straight_line_load(1.1, 1, .03, 10, .8, .02, 30)
++        expected = 1.1 + 1.1 * GRAVITY_M_S2 * (.02 * math.sqrt(3) / 2 + .5)
++        self.assertAlmostEqual(force, expected)
++
++    def test_mass_scales_force_and_torque(self):
++        a = straight_line_load(1.1, 1, .03, 10, .8)
++        b = straight_line_load(2.2, 1, .03, 10, .8)
++        for x, y in zip(a, b):
++            self.assertAlmostEqual(y, 2 * x)
++
++    def test_yaw_moment_sign(self):
++        self.assertAlmostEqual(drive_yaw_moment(1, 3, .2), .2)
++        self.assertAlmostEqual(drive_yaw_moment(3, 1, .2), -.2)
++
++    def test_invalid_dimensions(self):
++        for track in (0, -1, math.nan):
++            with self.assertRaises(ValueError):
++                ideal_wheel_speeds(1, 1, track)
++        with self.assertRaises(ValueError):
++            wheel_speed_from_motor_rpm(3000, .03, 0)
++        with self.assertRaises(ValueError):
++            straight_line_load(1.1, 1, .03, 10, 0)

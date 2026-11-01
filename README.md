@@ -1,0 +1,223 @@
+# RedFormula — front differential drive (no servo)
+
+Two independently driven **front** wheels steer the car by receiving different
+ESC commands. The rear wheels are passive and **fixed facing forward**, as
+confirmed for this build. Total vehicle mass is approximately **1.1 kg**.
+
+This replaces the old rear-motor/steering-servo configuration. Both motor signal
+pins stay the same; the motors now drive the front wheels. No application code
+opens a servo PWM channel. `test_servo.py` has been removed.
+
+## What this hardware can do
+
+| Function | Implementation / limitation |
+|---|---|
+| Turn left | Reduce left-front command relative to right-front command |
+| Turn right | Reduce right-front command relative to left-front command |
+| Straight | Equal commands before individual motor trim and gyro correction |
+| R2 | Ramps the base drive command up/down |
+| L2 | Any input above deadzone immediately commands **both ESCs to minimum**; release R2 before releasing L2 if you want to remain stopped |
+| Release R2 | Ramps drive down at `COAST_RATE`, then coasts; this is not an instant power cut |
+| Circle / Square | Select 3000 / 6000 / 9000 **estimated motor-RPM presets** |
+| Gyro assist | Small differential correction while the steering stick is centred |
+| Controller loss / detected loop overrun | Zero drive, then release both triggers to rearm |
+| Reverse / stationary spin | Not implemented: existing ESC interface is forward-only |
+| ABS | Removed. A yaw sensor cannot measure wheel lock; no wheel-speed feedback exists |
+
+**Mechanical limitation:** fixed front AND rear wheels cannot follow a curved
+path without sideways tyre slip. This is skid steering, not Ackermann steering
+and not an ideal two-wheel-plus-caster robot. Rear-wheel scrub can make the car
+resist turns or overload/stall the drive. Software cannot guarantee a turn
+radius, traction or motor adequacy from the mass alone. Do not treat the ideal
+kinematic equations in [CALCULATIONS.md](CALCULATIONS.md) as measured performance.
+
+**Zero drive is not guaranteed physical braking.** With a coasting ESC the car
+keeps rolling. With an ESC configured for braking, minimum throttle may apply
+its own brake. This code does not assume that feature or pulse propulsion to
+imitate ABS. Likewise, an unpowered inner motor need not be stationary.
+
+## Wiring
+
+Left/right are viewed from behind the car, looking forward.
+
+| Connection | Raspberry Pi 5 / destination |
+|---|---|
+| LEFT FRONT ESC signal | GPIO12, **physical pin 32**, PWM channel 0 |
+| LEFT FRONT ESC ground | Physical pin 34, GND |
+| RIGHT FRONT ESC signal | GPIO18, **physical pin 12**, PWM channel 2 |
+| RIGHT FRONT ESC ground | Physical pin 14, GND |
+| Both ESC red BEC wires | Disconnected and individually insulated; do not parallel BEC outputs |
+| Old servo signal / servo supply | Disconnect; no longer used |
+| MPU6050 VCC / GND | Physical pins 1 (3.3 V) / 6 (GND) |
+| MPU6050 SDA / SCL | Physical pins 3 / 5 |
+| Regulated Pi supply | Suitable 5 V supply through USB-C; never raw LiPo voltage |
+| Each ESC's three motor wires | Its own front motor |
+
+The battery feeds the two ESCs and the Pi's regulator. Join signal grounds.
+Use wiring, connectors, fusing and a battery rated for the **measured combined
+current**; neither 1.1 kg mass nor the ESC's rating proves the required current.
+The configured pack is standard 3S LiPo: 11.1 V nominal, **12.6 V fully charged**.
+Verify that the actual motors, ESCs and regulator support that voltage.
+
+Both wheels must rotate to propel the car forward. If one is reversed,
+disconnect the battery and exchange any two of that motor's three phase wires.
+Never reverse battery polarity. Mount the gyro flat, away from motor vibration;
+turning the car left by hand must give positive yaw.
+
+## Install or update
+
+This package was based on upstream commit `c3bb81d`.
+
+For an existing installation, stop the service before replacing files:
+
+```bash
+sudo systemctl stop f1car
+```
+
+Copy **all** the new files into your existing `~/f1car` folder, including
+`actuators.py`, `physics.py` and `tests/`. Keep your old configuration as a backup
+and transfer measured settings manually; do not overwrite the new `config.py`
+with the old servo configuration. Delete the obsolete `test_servo.py` if updating
+in place. With the supplied zip, extracting `f1car/` in your home directory does
+this for the changed/new files; it does not automatically delete old files.
+
+For a fresh Raspberry Pi OS Lite (64-bit) installation, enable SSH, connect over
+Wi-Fi, then install dependencies:
+
+```bash
+sudo apt update
+sudo apt install -y python3-evdev python3-smbus2 i2c-tools unzip
+cd ~
+unzip RedFormula_Front_Drive.zip
+cd ~/f1car
+```
+
+### Hardware setup
+
+```bash
+sudo raspi-config nonint do_i2c 0
+bash setup_pwm.sh
+sudo reboot
+```
+
+The existing four-channel Pi 5 overlay is retained because the right ESC uses
+**channel 2**, GPIO18. Only channels 0 and 2 are driven by the application.
+Check that `dtoverlay=pwm-pi5` applies under `[all]` in
+`/boot/firmware/config.txt`, and the old `pwm-2chan` overlay is absent.
+If you already installed this overlay, no wiring/pin migration is needed.
+
+### Pair DualSense Edge
+
+Run `bluetoothctl`, then:
+
+```text
+power on
+agent on
+default-agent
+scan on
+```
+
+Hold **Create + PS** until the controller flashes. Use its actual Bluetooth
+address with `pair`, `trust` and `connect`; then `scan off` and `exit`.
+
+## Verify before driving
+
+First run these **without motor power**:
+
+```bash
+cd ~/f1car
+python3 test_logic.py
+python3 physics.py
+sudo python3 check_pwm.py
+sudo python3 test_controller.py
+sudo python3 test_imu.py
+```
+
+`test_logic.py` runs only hardware-free tests. Do not use broad test discovery
+across the repository root: the separate interactive hardware scripts are not
+unit tests. `test_imu.py` requires the car to stay still for calibration; check
+left yaw is positive. Set `YAW_SIGN = -1` if the sensor is mounted oppositely.
+
+Lift **all wheels** for motor checks, secure the car, and keep clear of spinning
+parts. Remove propellers if any are fitted. First calibrate both ESCs according
+to their actual firmware's procedure, with the battery disconnected at the start:
+
+```bash
+sudo python3 calibrate_esc.py
+sudo python3 test_motor.py
+```
+
+The motor test ramps the LEFT FRONT motor, then the RIGHT FRONT, to 10% command.
+Endpoint calibration does **not** guarantee equal RPM under equal commands.
+Bench-check steering under `main.py`: left stick must favour the right-front
+motor, and right stick must favour the left-front motor. With no R2 command,
+steering alone produces no drive. Confirm L2, controller disconnection and Ctrl+C
+all request zero drive. Then do short floor tests at the lowest preset to check
+scrub, straight tracking, current and motor/ESC temperature.
+
+```bash
+sudo python3 main.py
+# Optional, without gyro:
+sudo python3 main.py --no-imu
+```
+
+Keep still at startup. **Release both triggers** after startup or reconnection to
+enable driving. If a main-loop interval exceeds 100 ms, drive is inhibited until
+both triggers are released again. This detects an overrun only when the process
+resumes; it is **not** an independent hardware watchdog. A hung process/Pi,
+stale controller device or retained hardware PWM can keep its last command;
+a physical power disconnect and a suitably designed independent watchdog are
+needed for stronger protection. A controller event device's reported
+connection status is not a guaranteed real-time radio heartbeat.
+
+## Tuning
+
+All settings live in `config.py`.
+
+| Setting | Meaning |
+|---|---|
+| `DIFFERENTIAL_GAIN = 0.60` | At full stick, raw commands have ratio 1.6:0.4 (4:1). Initial tuning choice, not derived from mass |
+| `LEFT_MOTOR_TRIM`, `RIGHT_MOTOR_TRIM` | Compensate drive mismatch; set with gyro assist off, then re-enable it. Pulls left → reduce right trim; pulls right → increase it slightly |
+| `ACCEL_RATE` | Base-command rise in fraction per second, not m/s² |
+| `COAST_RATE` | Base-command fall in fraction per second. At the lowest cap, full R2 release takes roughly 0.95 s to reach zero command; physical coasting is additional |
+| `STEER_EXPO` | Increase towards 0.3 for less sensitivity near stick centre |
+| `ASSIST_KP`, `ASSIST_KD`, `ASSIST_MAX` | Start with small corrections; disable assist if it amplifies a turn, and verify gyro sign first |
+| `RPM_CALIBRATION` | Empirical command multiplier; does not create a true RPM limiter |
+| `CAR_MASS_KG = 1.1` | Used for engineering calculations, not to fabricate a throttle-to-speed model |
+| Geometry / front-weight fields | Left `None` until measured; controller does not require invented dimensions |
+
+The mixer scales both commands by a common factor when either would exceed the
+cap. Trim is included **before** this scaling. Lowering the preset clamps both
+motors on the next update. The ESC deadband can change the ratio at very low
+commands, and ESC response/load can change the actual speed ratio at any power.
+
+## Autostart (after successful manual tests)
+
+The existing service assumes the `pi` user and `/home/pi/f1car`. Edit both paths
+in `f1car.service` if your installation differs.
+
+```bash
+sudo cp ~/f1car/f1car.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now f1car
+journalctl -u f1car -f
+```
+
+Stop with `sudo systemctl stop f1car`. The service runs `emergency_stop.py` after
+exit and may restart after failure; restarting always requires neutral triggers.
+The stop helper attempts both ESCs independently, even if one output fails.
+It cannot guarantee a stopped vehicle or recover from hardware/power failure.
+
+## Files and validation
+
+- `control.py`: differential mixer, ramp, gyro correction, inhibit/rearm logic.
+- `actuators.py`: two ESC pulse outputs, stop handling and command deadband.
+- `main.py`: controller → gyro → control → two front ESCs.
+- `physics.py`, `CALCULATIONS.md`: explicit units, ideal equations and limitations.
+- `tests/`, `test_logic.py`: calculation, control, output-failure and loop integration tests.
+- `controller.py`, `imu.py`: gamepad and MPU6050 drivers.
+- `pwm.py`, overlay and setup script: existing Pi 5 hardware PWM backend.
+
+Software tests validate equations and command behaviour. Raspberry Pi timing,
+ESC behaviour, available motor torque, skid steering, stopping distance and
+thermal performance remain unverified on the physical car.

@@ -1,0 +1,20 @@
+RedFormula: front differential drive, no servo
+Based on https://github.com/Archit-web-29/RedFormula-Software commit c3bb81d.
+
+The f1car/ directory contains the complete revised source, tests and guides.
+35 software tests pass; physical-car operation has not been tested.
+Read f1car/README.md for wiring, installation and staged hardware checks.
+Read f1car/CALCULATIONS.md for equations and unmeasured assumptions.
+
+To update a clean Git checkout of the original commit:
+  git switch -c front-differential-drive
+  git apply --check /absolute/path/to/RedFormula_Front_Drive.patch
+  git apply /absolute/path/to/RedFormula_Front_Drive.patch
+  python3 test_logic.py
+Review and commit the changes yourself. No changes have been pushed to GitHub.
+
+Alternatively copy all f1car/ contents into your existing installation,
+including tests/, actuators.py and physics.py. Stop the running service first.
+Delete the obsolete test_servo.py if copying over the previous installation.
+Back up old settings, then transfer only measured hardware values into the NEW
+config.py. Do not replace it wholesale with the old servo configuration.
