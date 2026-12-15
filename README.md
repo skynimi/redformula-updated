@@ -38,20 +38,36 @@ imitate ABS. Likewise, an unpowered inner motor need not be stationary.
 
 ## Wiring
 
-Left/right are viewed from behind the car, looking forward.
+Left and right refer to the view from behind the car, looking forward.
+Use the **physical pin** column to locate wires on the Raspberry Pi 5
+[40-pin header](https://pinout.xyz/). The **BCM GPIO** column gives the signal
+numbers used by the Pi. For example, GPIO 12 is on physical pin 32.
 
-| Connection | Raspberry Pi 5 / destination |
-|---|---|
-| LEFT FRONT ESC signal | GPIO12, **physical pin 32**, PWM channel 0 |
-| LEFT FRONT ESC ground | Physical pin 34, GND |
-| RIGHT FRONT ESC signal | GPIO18, **physical pin 12**, PWM channel 2 |
-| RIGHT FRONT ESC ground | Physical pin 14, GND |
-| Both ESC red BEC wires | Disconnected and individually insulated; do not parallel BEC outputs |
-| Old servo signal / servo supply | Disconnect; no longer used |
-| MPU6050 VCC / GND | Physical pins 1 (3.3 V) / 6 (GND) |
-| MPU6050 SDA / SCL | Physical pins 3 / 5 |
-| Regulated Pi supply | Suitable 5 V supply through USB-C; never raw LiPo voltage |
-| Each ESC's three motor wires | Its own front motor |
+| Device | Wire or terminal | BCM GPIO | Physical pin | Function |
+|---|---|---|---:|---|
+| Left front ESC | Signal | **GPIO 12** | **32** | PWM channel 0 |
+| Left front ESC | Ground | — | 34 | GND |
+| Right front ESC | Signal | **GPIO 18** | **12** | PWM channel 2 |
+| Right front ESC | Ground | — | 14 | GND |
+| MPU6050 gyro | VCC | — | 1 | 3.3 V |
+| MPU6050 gyro | GND | — | 6 | GND |
+| MPU6050 gyro | SDA | **GPIO 2** | **3** | I²C data |
+| MPU6050 gyro | SCL | **GPIO 3** | **5** | I²C clock |
+
+**MPU6050 setup.** [config.py](config.py) enables gyro assist by default and
+uses I²C bus `1` at address `0x68`. Keep [AD0 low](https://learn.adafruit.com/mpu6050-6-dof-accelerometer-and-gyro/pinouts)
+for this address. If the module already pulls AD0 low, no extra wire is needed.
+Leave XDA, XCL and INT unconnected. To check the sensor with motor power
+disconnected, keep the car still and run `sudo python3 test_imu.py` after setup.
+
+**Other connections**
+
+- Connect each A2212 motor's three phase wires to its own front ESC.
+- **Leave both red ESC BEC wires disconnected and insulate each separately.**
+  Do not parallel the BEC outputs.
+- Disconnect the old steering servo signal and supply. The two front motors steer the car.
+- Pair the DualSense Edge over Bluetooth. It uses no GPIO pins.
+- Power the Pi through USB-C with a suitable regulated 5 V supply. Never connect raw LiPo voltage to the Pi.
 
 The battery feeds the two ESCs and the Pi's regulator. Join signal grounds.
 Use wiring, connectors, fusing and a battery rated for the **measured combined
