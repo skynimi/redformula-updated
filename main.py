@@ -1,14 +1,72 @@
 #!/usr/bin/env python3
 """Front differential drive: sudo python3 main.py [--no-imu]."""
 import signal
+import struct
 import sys
 import time
+
+import smbus
 
 import config as cfg
 from actuators import FrontDrive
 from control import CarController
 
 LEVEL_COLOURS = [(0, 255, 0), (255, 140, 0), (255, 0, 0)]
+
+# --- MPU-6050 Registers & Scales ---
+PWR_MGMT_1 = 0x6B
+SMPLRT_DIV = 0x19
+CONFIG = 0x1A
+GYRO_CONFIG = 0x1B
+ACCEL_CONFIG = 0x1C
+ACCEL_XOUT_H = 0x3B
+
+ACCEL_SCALE = 16384.0  # +/- 2g
+GYRO_SCALE = 131.0     # +/- 250 deg/s
+
+
+class MPU6050:
+    def __init__(self, bus_num=1, addr=0x68):
+        self.bus = smbus.SMBus(bus_num)
+        self.addr = addr
+        self.gyro_offset = [0.0, 0.0, 0.0]
+
+        self.bus.write_byte_data(self.addr, PWR_MGMT_1, 0x00)
+        time.sleep(0.1)
+        self.bus.write_byte_data(self.addr, CONFIG, 0x03)       # 44 Hz DLPF (filters motor vibration)
+        self.bus.write_byte_data(self.addr, SMPLRT_DIV, 0x04)   # 200 Hz sample rate
+        self.bus.write_byte_data(self.addr, GYRO_CONFIG, 0x00)  # +/- 250 deg/s
+        self.bus.write_byte_data(self.addr, ACCEL_CONFIG, 0x00) # +/- 2g
+
+    def read_raw(self):
+        data = self.bus.read_i2c_block_data(self.addr, ACCEL_XOUT_H, 14)
+        ax, ay, az, _temp, gx, gy, gz = struct.unpack(">hhhhhhh", bytes(data))
+        return (ax, ay, az), (gx, gy, gz)
+
+    def calibrate(self, seconds=1.5):
+        sx = sy = sz = 0.0
+        samples = 0
+        end_t = time.monotonic() + max(seconds, 0.5)
+        while time.monotonic() < end_t:
+            _, (gx, gy, gz) = self.read_raw()
+            sx += gx
+            sy += gy
+            sz += gz
+            samples += 1
+            time.sleep(0.005)
+        if samples > 0:
+            self.gyro_offset = [sx / samples, sy / samples, sz / samples]
+
+    def read(self):
+        (ax, ay, az), (gx, gy, gz) = self.read_raw()
+        # X and Y negated to fix axis inversion; Z (yaw) unchanged
+        ax = -ax / ACCEL_SCALE
+        ay = -ay / ACCEL_SCALE
+        az = az / ACCEL_SCALE
+        gx = -(gx - self.gyro_offset[0]) / GYRO_SCALE
+        gy = -(gy - self.gyro_offset[1]) / GYRO_SCALE
+        gz = (gz - self.gyro_offset[2]) / GYRO_SCALE
+        return (ax, ay, az), (gx, gy, gz)
 
 
 def _sigterm(*_):
@@ -28,10 +86,10 @@ def main():
         arm_end = time.monotonic() + cfg.ESC_ARM_SECONDS
         if "--no-imu" not in sys.argv:
             try:
-                from imu import MPU6050
                 imu = MPU6050(cfg.I2C_BUS, cfg.IMU_ADDRESS)
                 print("[IMU] calibrating - keep the car still...")
                 imu.calibrate(cfg.GYRO_CAL_SECONDS)
+                print("[IMU] calibration complete.")
             except Exception as exc:
                 print(f"[IMU] unavailable ({exc}); driving without gyro assist.")
                 if imu is not None:
