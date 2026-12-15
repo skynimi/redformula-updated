@@ -65,7 +65,7 @@ def validate_config(c):
     bounded("LOW_SPEED_PID_GAIN", 1.0, 3.0)
     bounded("RIGHT_BOOST_STEP", 0.0, 0.10, strict_lo=True)
     bounded("RIGHT_BOOST_MAX", 0.0, 0.10)
-    bounded("RIGHT_BOOST_INTERVAL", 0.25, 5.0)
+    bounded("RIGHT_BOOST_INTERVAL", 0.01, 5.0)
     bounded("RIGHT_DRIFT_DPS", 0.0, 10.0, strict_lo=True)
     bounded("TRIM_MIN_CMD", 0.0, 1.0)
     bounded("TRIM_LIMIT", 0.0, 0.25, strict_lo=True)
@@ -134,6 +134,7 @@ class CarController:
         self._steady_target = None
         self._right_boost = 0.0
         self._drift_time = 0.0
+        self._boost_backed_off = False
 
     def _heading_pid(self, yaw, dt):
         # Positive yaw is a left turn. Positive steering corrects to the right.
@@ -158,11 +159,19 @@ class CarController:
         if (not target or not c.RIGHT_BOOST_MAX or self.alignment.manual[self.level]
                 or not c.AUTO_TRIM_ENABLED):
             self._right_boost = self._drift_time = 0.0
+            self._boost_backed_off = False
             return
         # Require current and filtered motion in the same direction. A residual
         # heading error alone must never keep adding steps after yaw stops.
         threshold = c.RIGHT_DRIFT_DPS
         if abs(self.cmd - target) > .005 or abs(yaw) > 30.0:
+            self._drift_time = 0.0
+            return
+        # After an overshoot, let PID handle small errors on this straight.
+        # Its left/right split is 2 * gain * assist. Require at least half
+        # a step of demand before changing the coarse correction again.
+        if (self._boost_backed_off
+                and 2 * c.DIFFERENTIAL_GAIN * abs(assist) < c.RIGHT_BOOST_STEP / 2):
             self._drift_time = 0.0
             return
         if yaw < 0 and self.filtered_yaw <= -threshold and assist < 0:
@@ -175,7 +184,10 @@ class CarController:
         if direction * self._drift_time < 0:
             self._drift_time = 0.0
         self._drift_time += direction * dt
-        if abs(self._drift_time) >= c.RIGHT_BOOST_INTERVAL:
+        # A late gyro sample can justify only one step.
+        if abs(self._drift_time) + 1e-12 >= c.RIGHT_BOOST_INTERVAL:
+            if direction < 0 and self._right_boost > 0:
+                self._boost_backed_off = True
             self._right_boost = clamp(self._right_boost + direction * c.RIGHT_BOOST_STEP,
                                       0.0, c.RIGHT_BOOST_MAX)
             self._drift_time = 0.0

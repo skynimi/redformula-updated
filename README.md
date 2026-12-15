@@ -197,10 +197,18 @@ enable driving.
 The gyro test and the driver both invert X and Y once. Z is unchanged.
 With the board flat, the car uses Z for yaw. A right turn should give
 negative yaw. With automatic trim enabled, hold R2 steady and centre the
-stick. Every 0.5 seconds of sustained right drift increases the right motor
-correction by **5 percentage points**, from 0% to 5% to a maximum of 10%.
-The correction holds when yaw settles. Sustained left drift steps it back
-down. For example, a 20% right command becomes 21% at the first step and
+stick. Every **0.01 seconds** of qualifying right drift increases the right
+motor correction by **5 percentage points**, from 0% to 5% to a maximum
+of 10%. The correction holds when yaw settles. If the car pulls left, it
+steps back down. After the first step down on a straight, the gyro controller
+handles small errors until it calls for at least half a step of correction.
+
+The 100 Hz loop can reach 10% in two qualifying cycles. A brief gyro spike
+can trigger a step. The ESCs use 50 Hz PWM, so the intermediate 5% command
+may pass before the next pulse. Test in green first. If the car weaves,
+increase `RIGHT_BOOST_INTERVAL` or set `RIGHT_BOOST_MAX = 0` to disable steps.
+
+For example, a 20% right command becomes 21% at the first step and
 22% at the second, before the preset cap. At the cap the mixer can reduce
 the left command while keeping the right at the limit.
 
@@ -225,8 +233,8 @@ Wait for calibration and release both triggers. Check for `[PREVIEW]`.
 This mode reads the real controller and gyro without opening PWM or saving
 trim changes. Select automatic trim with D-pad Up. Hold R2 about a third
 down in green, centre the stick and rotate the chassis slowly to the right
-by hand for just over a second. Look for `track=hold`, negative `yaw` and
-`Rboost` rising to 5% then 10%. Hold the car still to see the correction
+by hand. Look for `track=hold`, negative `yaw` and `Rboost` rising to 10%.
+The 4 Hz status display may skip 5%. Hold the car still to see the correction
 stay in place. Move the stick left or right to see `track=steering` with
 zero boost and assist. Press Ctrl+C to exit.
 
@@ -304,7 +312,7 @@ All settings live in `config.py`.
 | `DIFFERENTIAL_GAIN = 0.60` | At full stick, raw commands have ratio 1.6:0.4 (4:1). Initial tuning choice, not derived from mass |
 | `LEFT_MOTOR_TRIM`, `RIGHT_MOTOR_TRIM` | Global motor multipliers applied in addition to the per-preset D-pad trim. Leave both at 1.00 for a fresh alignment. |
 | `RIGHT_BOOST_STEP`, `RIGHT_BOOST_MAX` | Right multiplier step and cap. Set the cap to 0 to disable the steps. |
-| `RIGHT_DRIFT_DPS`, `RIGHT_BOOST_INTERVAL` | Minimum filtered yaw rate (0.5°/s) and continuous drift duration (0.5 s) for each step. |
+| `RIGHT_DRIFT_DPS`, `RIGHT_BOOST_INTERVAL` | Minimum filtered yaw rate (0.5°/s) and qualifying drift duration per step (0.01 s by default, configurable from 0.01 to 5 s). |
 | `LOW_SPEED_PID_GAIN` | Multiplier at low drive. Fades to 1 at 50% base command. Set to 1 for fixed gains. |
 | `ASSIST_MIN_SPEED`, `TRIM_MIN_CMD` | Minimum base throttle for heading hold and learning. These are command fractions, independent of the selected preset. |
 | `TRIM_STEP`, `TRIM_LIMIT` | Manual step and maximum per-preset reduction |

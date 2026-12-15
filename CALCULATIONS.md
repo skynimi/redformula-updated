@@ -57,7 +57,11 @@ tR = RIGHT_MOTOR_TRIM × (1 - max(b, 0)) × (1 + right_boost)
 ```
 
 During automatic heading hold, the driver adds 0.05 to `right_boost` for
-each 0.50 s of sustained right yaw and subtracts 0.05 for sustained left yaw.
+each 0.01 s of qualifying right yaw and subtracts 0.05 for qualifying left yaw.
+There is at most one step per gyro sample, even if a loop runs late.
+After the first downward step on a straight, further steps require
+`2 × DIFFERENTIAL_GAIN × |assist| ≥ RIGHT_BOOST_STEP / 2`. This lets the
+PID handle small errors without repeatedly switching between 0 and 0.10.
 The value stays between 0 and 0.10. The current and filtered rates must agree
 on direction, filtered magnitude must reach 0.5°/s, and PID steering must
 oppose the drift. A throttle ramp or raw rate above 30°/s interrupts the

@@ -80,30 +80,47 @@ class TrackingTests(unittest.TestCase):
         self.assertEqual(self.car.alignment.offsets[1:], [0, 0])
 
     def test_right_boost_steps_holds_and_respects_caps(self):
+        self.assertEqual(config.RIGHT_BOOST_INTERVAL, .01)
         for level in range(3):
             self.car.change_level(level - self.car.level)
             for _ in range(100):
                 out = self.tick()
             self.assertEqual(out.motor_right, out.motor_left)
             for expected in (.05, .10, .10):
-                for _ in range(49):
-                    before = self.tick(yaw=-6)
-                    self.assertLessEqual(before.motor_right, self.car.max_cmd())
                 step = self.tick(yaw=-6)
                 self.assertEqual(step.right_boost, expected)
                 self.assertGreater(step.motor_right, step.motor_left)
                 self.assertAlmostEqual(step.motor_right, self.car.max_cmd())
-                for _ in range(100):
-                    self.assertEqual(self.tick().right_boost, expected)
+            for _ in range(100):
+                self.assertEqual(self.tick().right_boost, .10)
             self.assertEqual(self.tick(brake=1).right_boost, 0)
 
-    def test_transients_and_throttle_ramps_cannot_build_steps(self):
+    def test_boost_uses_elapsed_time_and_one_step_per_sample(self):
+        for _ in range(100):
+            self.tick()
+        self.assertEqual(self.tick(-6, dt=.006).right_boost, 0)
+        self.assertEqual(self.tick(0, dt=.004).right_boost, 0)
+        self.assertEqual(self.tick(-6, dt=.006).right_boost, 0)
+        self.assertEqual(self.tick(-6, dt=.004).right_boost, .05)
+        self.assertEqual(self.tick().right_boost, .05)
+        self.tick(steer=.5)
+        self.assertEqual(self.tick(-6, dt=.05).right_boost, .05)
+        self.assertEqual(self.tick(-6, dt=.001).right_boost, .05)
+        self.assertEqual(self.tick(-6, dt=.009).right_boost, .10)
+
+    @patch.object(config, "RIGHT_BOOST_INTERVAL", .50)
+    def test_longer_interval_filters_transient_drift(self):
         for _ in range(10):
             for _ in range(40):
                 self.assertEqual(self.tick(-4).right_boost, 0)
             self.assertEqual(self.tick(0).right_boost, 0)
-        for i in range(150):
-            self.assertEqual(self.tick(-4, throttle=.4 if i % 2 else 1).right_boost, 0)
+        for _ in range(49):
+            self.assertEqual(self.tick(-4).right_boost, 0)
+        self.assertEqual(self.tick(-4).right_boost, .05)
+
+    def test_throttle_ramp_and_fast_yaw_cannot_build_steps(self):
+        for _ in range(18):
+            self.assertEqual(self.tick(-4).right_boost, 0)
         for _ in range(150):
             self.assertEqual(self.tick(-60).right_boost, 0)
 
@@ -111,7 +128,7 @@ class TrackingTests(unittest.TestCase):
         for sign in (-1, 1):
             for _ in range(80):
                 out = self.tick(yaw=-4, throttle=.5)
-            self.assertEqual(out.right_boost, .05)
+            self.assertEqual(out.right_boost, .10)
             for _ in range(100):
                 turn = self.tick(steer=sign * .5, yaw=-sign * 20, throttle=.5)
                 self.assertEqual(turn.tracking, "steering")
@@ -158,7 +175,7 @@ class TrackingTests(unittest.TestCase):
             self.assertEqual(self.tick(steer=.1).tracking, "steering")
             self.assertEqual(self.tick(imu=False).tracking, "no-imu")
         for name, value in (("RIGHT_BOOST_STEP", -.01), ("RIGHT_BOOST_MAX", .5),
-                            ("RIGHT_BOOST_INTERVAL", 0), ("RIGHT_DRIFT_DPS", 0),
+                            ("RIGHT_BOOST_INTERVAL", .009), ("RIGHT_DRIFT_DPS", 0),
                             ("TRIM_MIN_CMD", float("nan")),
                             ("LOW_SPEED_PID_GAIN", 5)):
             with patch.object(config, name, value), self.assertRaises(ValueError):
@@ -197,13 +214,17 @@ class TrackingTests(unittest.TestCase):
                     self.car.change_level(level)
                     self.tick(throttle=0)
                     yaw = angle = 0.0
-                    steps = set()
+                    steps = []
                     for i in range(400):
                         out = self.tick(yaw + .25 * math.sin(2 * i))
-                        steps.add(out.right_boost)
-                        yaw += .1 * (250 * (strength * out.motor_right - out.motor_left) - yaw)
+                        if not steps or steps[-1] != out.right_boost:
+                            steps.append(out.right_boost)
+                        # Hold each 50 Hz ESC command across two 100 Hz gyro ticks.
+                        if i % 2 == 0:
+                            difference = strength * out.motor_right - out.motor_left
+                        yaw += .1 * (250 * difference - yaw)
                         angle += yaw * .01
-                    self.assertEqual(steps, {0, .05} if strength < 1 else {0})
+                    self.assertEqual(steps, [0, .05, .10, .05] if strength < 1 else [0])
                     self.assertLess(abs(angle), .6)
 
     @patch.object(config, "RIGHT_BOOST_MAX", 0)
