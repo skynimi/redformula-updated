@@ -16,7 +16,9 @@ MOTOR_KV = 1000
 BATTERY_CELLS = 3
 CELL_VOLTAGE = 3.7         # nominal, for reference only
 CELL_MAX_VOLTAGE = 4.2     # standard fully charged LiPo; used for throttle estimate
-RPM_LEVELS = [3000, 6000, 9000]  # estimated MOTOR rpm presets, not guaranteed limits
+# Red uses the same no-load estimate as CarController, giving a 100% cap
+# with the default RPM_CALIBRATION. Actual motor RPM depends on load.
+RPM_LEVELS = [3000, 6000, MOTOR_KV * BATTERY_CELLS * CELL_MAX_VOLTAGE]
 START_LEVEL = 0
 RPM_CALIBRATION = 1.0      # empirical multiplier; cannot replace speed feedback
 

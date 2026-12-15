@@ -115,7 +115,7 @@ def main():
                 if car.level != last_level:
                     last_level = car.level
                     pad.set_lightbar(*LEVEL_COLOURS[car.level % len(LEVEL_COLOURS)])
-                    print(f"[PRESET] ~{car.rpm_limit()} motor rpm; throttle cap {car.max_cmd():.1%}")
+                    print(f"[PRESET] ~{car.rpm_limit():g} motor rpm; throttle cap {car.max_cmd():.1%}")
 
             yaw, imu_ok = 0.0, False
             if imu is not None:

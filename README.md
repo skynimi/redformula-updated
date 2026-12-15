@@ -18,11 +18,20 @@ opens a servo PWM channel. `test_servo.py` has been removed.
 | R2 | Ramps the base drive command up/down |
 | L2 | Any input above deadzone immediately commands **both ESCs to minimum**; release R2 before releasing L2 if you want to remain stopped |
 | Release R2 | Ramps drive down at `COAST_RATE`, then coasts; this is not an instant power cut |
-| Circle / Square | Select 3000 / 6000 / 9000 **estimated motor-RPM presets** |
+| Circle / Square | Raise / lower the throttle cap. Green 23.8%, orange 47.6%, red 100% |
 | Gyro assist | Small differential correction while the steering stick is centred |
 | Controller loss / detected loop overrun | Zero drive, then release both triggers to rearm |
 | Reverse / stationary spin | Not implemented: existing ESC interface is forward-only |
 | ABS | Removed. A yaw sensor cannot measure wheel lock; no wheel-speed feedback exists |
+
+**Full throttle.** The car starts in green. Press Circle twice to select red.
+With the default trims, centred steering and no gyro correction, holding R2
+fully down ramps both ESCs to 100% command (2000 µs). Steering and gyro
+corrections can reduce one motor's command. Actual wheel speed is unmeasured.
+
+**Releasing R2 from 100% takes about four seconds to ramp down to zero**
+at the default coast rate. L2 commands zero drive immediately. The car can
+still coast. Release R2 before releasing L2 to avoid reapplying throttle.
 
 **Mechanical limitation:** fixed front AND rear wheels cannot follow a curved
 path without sideways tyre slip. This is skid steering, not Ackermann steering

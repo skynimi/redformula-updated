@@ -39,7 +39,7 @@ These are **ESC throttle fractions**, not wheel speeds or guaranteed torque.
 ESC minimum-command deadband and motor startup thresholds break the ideal ratio
 near zero. Equal throttle also need not produce equal RPM on the ground.
 
-## 2. The 3000 / 6000 / 9000 presets
+## 2. Throttle presets
 
 For the retained configuration, fully charged nominal no-load motor speed is:
 
@@ -52,7 +52,11 @@ cap = clamp(preset × RPM_CALIBRATION / 12,600, 0, 1)
 |---:|---:|
 | 3000 | 0.238095 = 23.81% |
 | 6000 | 0.476190 = 47.62% |
-| 9000 | 0.714286 = 71.43% |
+| 12600 | 1.000000 = 100% |
+
+The red preset uses the full no-load estimate from the configured motor KV,
+cell count and maximum cell voltage. With the default calibration, full R2
+can therefore request the configured maximum ESC pulse on both channels.
 
 The old 11.1 V denominator ignored that a standard 3S LiPo reaches 12.6 V when
 fully charged. Using 12.6 V avoids that particular underestimate, but does **not**
