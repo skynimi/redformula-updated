@@ -1,78 +1,24 @@
 #!/usr/bin/env python3
-"""Front differential drive with peak-range MPU-6050 gyro boost: sudo python3 main.py [--no-imu]."""
+"""Front differential drive with PID heading hold: sudo python3 main.py [--no-imu]."""
 import signal
-import struct
+from pathlib import Path
 import sys
 import time
-
-import smbus
 
 import config as cfg
 from actuators import FrontDrive
 from control import CarController
+from imu import MPU6050
 
 LEVEL_COLOURS = [(0, 255, 0), (255, 140, 0), (255, 0, 0)]
-
-# --- MPU-6050 Registers & Scales ---
-PWR_MGMT_1 = 0x6B
-SMPLRT_DIV = 0x19
-CONFIG = 0x1A
-GYRO_CONFIG = 0x1B
-ACCEL_CONFIG = 0x1C
-ACCEL_XOUT_H = 0x3B
-
-ACCEL_SCALE = 16384.0  # +/- 2g
-GYRO_SCALE = 131.0     # +/- 250 deg/s
-
-# --- Aggressive Gyro Boost Tuning ---
-EXTRA_YAW_GAIN = 0.020   # Higher = stronger straight-line correction; lower if it wobbles
-EXTRA_YAW_SIGN = 1       # Flip to -1 if it turns HARDER into the drift
-TARGET_YAW_RATE = 120.0  # Expected deg/s at full steering stick
-PEAK_THROTTLE = 1.0      # 1.0 = 100% peak motor output
+TRIM_FILE = Path(__file__).resolve().with_name("alignment.json")
 
 
-class MPU6050:
-    def __init__(self, bus_num=1, addr=0x68):
-        self.bus = smbus.SMBus(bus_num)
-        self.addr = addr
-        self.gyro_offset = [0.0, 0.0, 0.0]
-
-        self.bus.write_byte_data(self.addr, PWR_MGMT_1, 0x00)
-        time.sleep(0.1)
-        self.bus.write_byte_data(self.addr, CONFIG, 0x03)       # 44 Hz DLPF (filters motor vibration)
-        self.bus.write_byte_data(self.addr, SMPLRT_DIV, 0x04)   # 200 Hz sample rate
-        self.bus.write_byte_data(self.addr, GYRO_CONFIG, 0x00)  # +/- 250 deg/s
-        self.bus.write_byte_data(self.addr, ACCEL_CONFIG, 0x00) # +/- 2g
-
-    def read_raw(self):
-        data = self.bus.read_i2c_block_data(self.addr, ACCEL_XOUT_H, 14)
-        ax, ay, az, _temp, gx, gy, gz = struct.unpack(">hhhhhhh", bytes(data))
-        return (ax, ay, az), (gx, gy, gz)
-
-    def calibrate(self, seconds=1.5):
-        sx = sy = sz = 0.0
-        samples = 0
-        end_t = time.monotonic() + max(seconds, 0.5)
-        while time.monotonic() < end_t:
-            _, (gx, gy, gz) = self.read_raw()
-            sx += gx
-            sy += gy
-            sz += gz
-            samples += 1
-            time.sleep(0.005)
-        if samples > 0:
-            self.gyro_offset = [sx / samples, sy / samples, sz / samples]
-
-    def read(self):
-        (ax, ay, az), (gx, gy, gz) = self.read_raw()
-        # X and Y negated to fix axis inversion; Z (yaw) unchanged
-        ax = -ax / ACCEL_SCALE
-        ay = -ay / ACCEL_SCALE
-        az = az / ACCEL_SCALE
-        gx = -(gx - self.gyro_offset[0]) / GYRO_SCALE
-        gy = -(gy - self.gyro_offset[1]) / GYRO_SCALE
-        gz = (gz - self.gyro_offset[2]) / GYRO_SCALE
-        return (ax, ay, az), (gx, gy, gz)
+def save_trim(car):
+    try:
+        car.alignment.save(TRIM_FILE)
+    except OSError as exc:
+        print(f"[TRIM] Could not save alignment: {exc}")
 
 
 def _sigterm(*_):
@@ -83,6 +29,10 @@ def main():
     from controller import DualSense
 
     car = CarController(cfg)  # validate settings before touching hardware
+    try:
+        car.alignment.load(TRIM_FILE)
+    except (ValueError, OSError) as exc:
+        print(f"[TRIM] Using zero preset offsets: {exc}")
     signal.signal(signal.SIGTERM, _sigterm)
     print(f"=== RedFormula FRONT differential drive | mass {cfg.CAR_MASS_KG:.2f} kg ===")
     drive = FrontDrive(cfg)
@@ -107,18 +57,25 @@ def main():
         pad = DualSense(cfg)
         print("R2 = drive, L2 = zero drive, left stick = differential steering")
         print("Circle/Square = estimated RPM preset (NOT a measured speed limit)")
+        print("D-pad left/right = trim, up = resume learning, down = reset current trim")
         print("Release BOTH triggers to enable drive after startup/reconnection/fault.")
         period = 1.0 / cfg.LOOP_HZ
         last = next_t = time.perf_counter()
         last_print, last_level, imu_errors = 0.0, -1, 0
+        next_save = 0.0
 
         while True:
             now = time.perf_counter()
             dt, last = now - last, now
             steer, throttle, brake, connected, presses = pad.read()
             if connected:
-                for step in presses:
-                    car.change_level(step)
+                for action in presses:
+                    if isinstance(action, int):
+                        car.change_level(action)
+                    else:
+                        car.adjust_trim(action)
+                        print(f"[TRIM] preset {car.level + 1} {action}: "
+                              f"{car.alignment.offsets[car.level]:+.1%}")
                 if car.level != last_level:
                     last_level = car.level
                     pad.set_lightbar(*LEVEL_COLOURS[car.level % len(LEVEL_COLOURS)])
@@ -137,27 +94,24 @@ def main():
 
             out = car.update(steer, throttle, brake, connected, yaw, imu_ok, dt, now)
 
-            left_cmd = out.motor_left
-            right_cmd = out.motor_right
-            extra_corr = 0.0
-
-            # Full-range gyro boost while actively driving
-            if imu_ok and not out.inhibited and not out.braking and out.speed_cmd > 0.05:
-                target_yaw = out.steer * TARGET_YAW_RATE
-                yaw_error = yaw - target_yaw
-                extra_corr = yaw_error * EXTRA_YAW_GAIN * EXTRA_YAW_SIGN
-
-                left_cmd = max(0.0, min(PEAK_THROTTLE, left_cmd - extra_corr))
-                right_cmd = max(0.0, min(PEAK_THROTTLE, right_cmd + extra_corr))
-
-            drive.write(left_cmd, right_cmd)
+            drive.write(out.motor_left, out.motor_right)
+            # Disk writes can block. Only save after sending zero to both ESCs.
+            if not out.speed_cmd and car.alignment.dirty and now >= next_save:
+                save_trim(car)
+                next_save = now + 1.0
 
             if now - last_print > 1.0 / cfg.STATUS_PRINT_HZ:
                 last_print = now
                 state = "INHIBITED" if out.inhibited else "ZERO-DRIVE" if out.braking else "DRIVE"
+                if out.inhibited and (out.motor_left or out.motor_right):
+                    state = "INHIBITED (ramping down)"
+                mode = "manual" if car.alignment.manual[car.level] else "auto"
+                if mode == "auto" and not (imu_ok and cfg.ASSIST_ENABLED and cfg.AUTO_TRIM_ENABLED):
+                    mode = "fixed"
                 print(f"{'PAD' if connected else 'NO-PAD'} {state:10s} "
-                      f"base={out.speed_cmd:5.1%} L={left_cmd:5.1%} R={right_cmd:5.1%} "
-                      f"steer={out.steer:+.2f} boost={extra_corr:+.3f} yaw={yaw:+6.1f}")
+                      f"base={out.speed_cmd:5.1%} L={out.motor_left:5.1%} R={out.motor_right:5.1%} "
+                      f"steer={out.steer:+.2f} assist={out.assist:+.3f} yaw={yaw:+6.1f} "
+                      f"heading={car.heading:+.2f} trim={car.alignment.offsets[car.level]:+.2%} {mode}")
 
             next_t += period
             delay = next_t - time.perf_counter()
@@ -173,6 +127,7 @@ def main():
             imu.bus.close()
         if errors:
             raise RuntimeError("Could not send zero drive to every ESC")
+        save_trim(car)
         print("Both front ESCs commanded to zero drive. The car may still coast.")
 
 

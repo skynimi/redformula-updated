@@ -11,7 +11,8 @@ try:
     while True:
         s, t, b, ok, presses = pad.read()
         for p in presses:
-            print(f"\nButton: {'Circle (+1)' if p > 0 else 'Square (-1)'}")
+            label = {1: "Circle (+1)", -1: "Square (-1)"}.get(p, f"D-pad trim {p}")
+            print(f"\nButton: {label}")
         print(f"\r{'CONNECTED' if ok else 'waiting  '}  steer={s:+.2f}  "
               f"R2={t:.2f}  L2={b:.2f}   ", end="", flush=True)
         time.sleep(0.05)

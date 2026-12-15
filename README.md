@@ -19,7 +19,9 @@ opens a servo PWM channel. `test_servo.py` has been removed.
 | L2 | Any input above deadzone immediately commands **both ESCs to minimum**; release R2 before releasing L2 if you want to remain stopped |
 | Release R2 | Ramps drive down at `COAST_RATE`, then coasts; this is not an instant power cut |
 | Circle / Square | Raise / lower the throttle cap. Green 23.8%, orange 47.6%, red 100% |
-| Gyro assist | Small differential correction while the steering stick is centred |
+| Gyro assist | Filtered PID heading hold while the steering stick is centred |
+| D-pad left / right | Adjust the active preset by one percentage point per tap and switch it to manual trim |
+| D-pad up / down | Resume automatic trim / clear this preset and resume learning |
 | PAD INHIBITED after a brief loop delay | Both motor commands ramp down together. Release both triggers after zero drive to rearm |
 | Controller loss, invalid input, long or repeated loop delay | Immediate zero drive, then release both triggers to rearm |
 | Reverse / stationary spin | Not implemented: existing ESC interface is forward-only |
@@ -112,7 +114,7 @@ Wi-Fi, then install dependencies:
 
 ```bash
 sudo apt update
-sudo apt install -y python3-evdev python3-smbus python3-smbus2 i2c-tools unzip
+sudo apt install -y python3-evdev python3-smbus i2c-tools unzip
 cd ~
 unzip RedFormula_Front_Drive.zip
 cd ~/f1car
@@ -190,6 +192,42 @@ sudo python3 main.py --no-imu
 Keep still at startup. **Release both triggers** after startup or reconnection to
 enable driving.
 
+### Straight-line alignment
+
+1. Stop the service and disconnect motor power. Run `sudo python3 test_imu.py`.
+   Keep the car still for calibration. Turn the car left by hand and check
+   for **positive yaw**, then right for **negative yaw**. Correct `YAW_AXIS`
+   or `YAW_SIGN` in `config.py` if needed. The test and driver use the same
+   sensor settings. If calibration is unstable, restart with the car still.
+2. Use `sudo python3 test_controller.py` to check that the stick rests at
+   centre and each D-pad tap produces one action. Quit both tests before driving.
+3. Start in green on a flat, clear surface. Leave the left stick centred and
+   hold a steady R2 position. The controller learns a separate correction for
+   each speed preset. A short run may end before learning starts.
+4. If the car **pulls left**, tap **right** to reduce the right motor.
+   If it **pulls right**, tap **left** to reduce the left motor. Check one
+   change at a time. This locks the current preset's trim while keeping
+   gyro heading hold active. Up resumes learning from that value. Down
+   clears only the selected preset and resumes learning.
+
+The PID uses filtered yaw rate and accumulated heading error since the last
+turn. It resets on steering input, a preset or trim change, low drive, loss
+of gyro data, braking or inhibition. No extra boost is applied after mixing.
+All drive commands stay within the active preset cap.
+
+By default, learning requires at least 0.75 seconds of steady straight drive
+above 8% base command. It pauses on high yaw, saturated assist or an invalid
+gyro reading. The adjustment is limited to 0.5 percentage points per second
+and 10% total per preset. Learning cannot distinguish motor imbalance from
+a sloping surface, tyre slip or gyro bias. Reset a bad correction with Down.
+
+The log shows `heading` in degrees, `assist`, signed `trim` and the current
+mode. Positive trim favours a right turn. `manual` locks the trim, `auto`
+permits learning, and `fixed` means learning is unavailable. With `--no-imu`,
+saved trims and manual adjustments still work. The Pi saves changed trims and
+manual locks to `alignment.json` beside `main.py` after zero drive or a clean
+stop. This local file is ignored by Git. Let the driver stop before powering off.
+
 ### PAD INHIBITED
 
 With the controller connected, a single loop interval over 100 ms and under
@@ -218,12 +256,15 @@ All settings live in `config.py`.
 | Setting | Meaning |
 |---|---|
 | `DIFFERENTIAL_GAIN = 0.60` | At full stick, raw commands have ratio 1.6:0.4 (4:1). Initial tuning choice, not derived from mass |
-| `LEFT_MOTOR_TRIM`, `RIGHT_MOTOR_TRIM` | Compensate drive mismatch; set with gyro assist off, then re-enable it. Pulls left → reduce right trim; pulls right → increase it slightly |
+| `LEFT_MOTOR_TRIM`, `RIGHT_MOTOR_TRIM` | Global motor multipliers applied in addition to the per-preset D-pad trim. Leave both at 1.00 for a fresh alignment. |
+| `TRIM_STEP`, `TRIM_LIMIT` | Manual step and maximum per-preset reduction |
+| `AUTO_TRIM_ENABLED`, `TRIM_LEARN_DELAY_S`, `TRIM_LEARN_RATE` | Enable automatic trim and set its steady-drive delay and maximum change per second |
 | `ACCEL_RATE` | Base-command rise in fraction per second, not m/s² |
 | `COAST_RATE` | Base-command fall in fraction per second. At the lowest cap, full R2 release takes roughly 0.95 s to reach zero command; physical coasting is additional |
 | `INHIBIT_RAMP_S = 0.60` | Slowdown duration in seconds for a brief loop delay, including the delay itself. Set to 0 for immediate zero drive. Maximum 1 second. |
 | `STEER_EXPO` | Increase towards 0.3 for less sensitivity near stick centre |
-| `ASSIST_KP`, `ASSIST_KD`, `ASSIST_MAX` | Start with small corrections; disable assist if it amplifies a turn, and verify gyro sign first |
+| `ASSIST_KP`, `ASSIST_KI`, `ASSIST_KD`, `ASSIST_MAX` | Heading error, accumulated error, yaw rate and steering limit. Learning uses the integral term and requires a positive KI. |
+| `YAW_FILTER_TAU_S` | Gyro low-pass time constant, 0.04 s by default. Larger values smooth more and respond more slowly. |
 | `RPM_CALIBRATION` | Empirical command multiplier; does not create a true RPM limiter |
 | `CAR_MASS_KG = 1.1` | Used for engineering calculations, not to fabricate a throttle-to-speed model |
 | Geometry / front-weight fields | Left `None` until measured; controller does not require invented dimensions |
@@ -297,11 +338,12 @@ It cannot guarantee a stopped vehicle or recover from hardware/power failure.
 
 ## Files and validation
 
-- `control.py`: differential mixer, ramp, gyro correction, inhibit/rearm logic.
+- `control.py`: differential mixer, PID heading hold, automatic trim, ramp and inhibit/rearm logic.
+- `alignment.py`: per-preset trim, manual locks and local storage.
 - `actuators.py`: two ESC pulse outputs, stop handling and command deadband.
 - `main.py`: controller → gyro → control → two front ESCs.
 - `physics.py`, `CALCULATIONS.md`: explicit units, ideal equations and limitations.
-- `tests/`, `test_logic.py`: calculation, control, output-failure and loop integration tests.
+- `tests/`, `test_logic.py`: simulated drift, gyro, D-pad, trim storage, output limits and drive-loop tests.
 - `controller.py`, `imu.py`: gamepad and MPU6050 drivers.
 - `pwm.py`, overlay and setup script: existing Pi 5 hardware PWM backend.
 

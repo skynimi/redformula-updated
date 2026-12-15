@@ -39,6 +39,13 @@ DIFFERENTIAL_GAIN = 0.60    # starting tuning value, NOT calculated from mass
 LEFT_MOTOR_TRIM = 1.00
 RIGHT_MOTOR_TRIM = 1.00    # pulls LEFT with assist off -> reduce slightly
 
+# Each speed preset has an additional signed trim. Positive reduces the right.
+TRIM_STEP = 0.01           # one percentage point per D-pad tap
+TRIM_LIMIT = 0.10          # maximum reduction on either side
+AUTO_TRIM_ENABLED = True
+TRIM_LEARN_DELAY_S = 0.75  # minimum steady, centred drive before learning
+TRIM_LEARN_RATE = 0.005    # maximum change per second
+
 # DualSense Edge over Bluetooth.
 CONTROLLER_NAME_MATCH = "DualSense"
 AXIS_STEER = "ABS_X"
@@ -59,9 +66,11 @@ COAST_RATE = 0.25           # R2 release ramps down drive, then coasts
 # Gyro straight-line correction through the same differential mixer.
 ASSIST_ENABLED = True
 ASSIST_KP = 0.010           # steering fraction / degree
+ASSIST_KI = 0.002           # steering fraction / (degree * second)
 ASSIST_KD = 0.002           # steering fraction / (degree/second)
 ASSIST_MAX = 0.15
 ASSIST_MIN_SPEED = 0.05     # command threshold, not measured vehicle speed
+YAW_FILTER_TAU_S = 0.04    # first-order low-pass time constant
 I2C_BUS = 1
 IMU_ADDRESS = 0x68
 YAW_AXIS = 2

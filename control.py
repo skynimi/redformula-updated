@@ -7,6 +7,8 @@ Fixed rear wheels must slip laterally to turn; no exact radius is promised.
 from dataclasses import dataclass
 import math
 
+from alignment import Alignment
+
 
 def clamp(x, lo, hi):
     return lo if x < lo else hi if x > hi else x
@@ -57,8 +59,13 @@ def validate_config(c):
         bounded(name, 0.0, 1.0)
     bounded("INHIBIT_RAMP_S", 0.0, 1.0)
     bounded("DIFFERENTIAL_GAIN", 0.0, 1.0, strict_lo=True)
-    for name in ("ASSIST_KP", "ASSIST_KD", "ESC_ARM_SECONDS"):
+    for name in ("ASSIST_KP", "ASSIST_KI", "ASSIST_KD", "ESC_ARM_SECONDS"):
         bounded(name, 0.0, math.inf)
+    bounded("YAW_FILTER_TAU_S", 0.0, 1.0)
+    bounded("TRIM_LIMIT", 0.0, 0.25, strict_lo=True)
+    bounded("TRIM_STEP", 0.0, c.TRIM_LIMIT, strict_lo=True)
+    bounded("TRIM_LEARN_DELAY_S", 0.0, math.inf)
+    bounded("TRIM_LEARN_RATE", 0.0, 0.05)
     if not c.RPM_LEVELS or any(not math.isfinite(x) or x <= 0 for x in c.RPM_LEVELS):
         raise ValueError("RPM_LEVELS must contain positive finite estimates")
     if not isinstance(c.START_LEVEL, int) or not 0 <= c.START_LEVEL < len(c.RPM_LEVELS):
@@ -89,7 +96,8 @@ class CarController:
         self.c = cfg
         self.level = cfg.START_LEVEL
         self.cmd = 0.0
-        self.heading = 0.0
+        self.alignment = Alignment(cfg)
+        self._reset_heading()
         self.needs_neutral = True
         self._last_motors = (0.0, 0.0)
         self._ramp_remaining = 0.0
@@ -103,10 +111,60 @@ class CarController:
         return clamp(self.rpm_limit() * self.c.RPM_CALIBRATION / self.full_rpm, 0.0, 1.0)
 
     def change_level(self, step):
-        self.level = clamp(self.level + step, 0, len(self.c.RPM_LEVELS) - 1)
+        level = clamp(self.level + step, 0, len(self.c.RPM_LEVELS) - 1)
+        if level != self.level:
+            self.level = level
+            self._reset_heading()
+
+    def adjust_trim(self, action):
+        self.alignment.press(self.level, action)
+        self._reset_heading()
+
+    def _reset_heading(self):
+        self.heading = self.filtered_yaw = self._integral = 0.0
+        self._steady_time = 0.0
+        self._steady_target = None
+
+    def _heading_pid(self, yaw, dt):
+        # Positive yaw is a left turn. Positive steering corrects to the right.
+        c = self.c
+        alpha = dt / (c.YAW_FILTER_TAU_S + dt)
+        self.filtered_yaw += alpha * (yaw - self.filtered_yaw)
+        self.heading = clamp(self.heading + self.filtered_yaw * dt, -30.0, 30.0)
+        pd = c.ASSIST_KP * self.heading + c.ASSIST_KD * self.filtered_yaw
+        # Limit stored bias and only integrate toward saturation if there is room.
+        bound = c.ASSIST_MAX / 3
+        candidate = clamp(self._integral + c.ASSIST_KI * self.heading * dt, -bound, bound)
+        if abs(pd + candidate) <= c.ASSIST_MAX or (pd + candidate) * self.heading < 0:
+            self._integral = candidate
+        return clamp(pd + self._integral, -c.ASSIST_MAX, c.ASSIST_MAX)
+
+    def _learn_trim(self, target, yaw, assist, dt):
+        """Transfer persistent steering effort to the active preset during steady driving."""
+        c = self.c
+        if (not c.AUTO_TRIM_ENABLED or self.alignment.manual[self.level]
+                or self.cmd < 0.08 or abs(self.cmd - target) > 0.005
+                or abs(yaw) > 10.0 or abs(assist) >= c.ASSIST_MAX):
+            self._steady_target = None
+            self._steady_time = 0.0
+            return
+        if self._steady_target is None or abs(target - self._steady_target) > 0.01:
+            self._steady_target = target
+            self._steady_time = 0.0
+        self._steady_time += dt
+        if self._steady_time < c.TRIM_LEARN_DELAY_S:
+            return
+        # Ignore derivative spikes. Transfer only the bias accumulated by the PID.
+        if abs(self._integral) < 0.0005 or self._integral * assist <= 0:
+            return
+        ratio = 2 * c.DIFFERENTIAL_GAIN
+        step = c.TRIM_LEARN_RATE * dt
+        change = self.alignment.adjust(self.level, clamp(self._integral * ratio, -step, step))
+        self._integral -= change / ratio
 
     def _stop(self, *, inhibited=False, braking=False):
-        self.cmd = self.heading = 0.0
+        self.cmd = 0.0
+        self._reset_heading()
         self._last_motors = (0.0, 0.0)
         self._ramp_remaining = 0.0
         return Outputs(inhibited=inhibited, braking=braking)
@@ -120,7 +178,7 @@ class CarController:
         cap = self.max_cmd()
         scale = min(remaining / self._ramp_remaining, cap / max(left, right))
         self._ramp_remaining = remaining
-        self.heading = 0.0
+        self._reset_heading()
         self.cmd = min(self.cmd * scale, cap)
         self._last_motors = (min(left * scale, cap), min(right * scale, cap))
         return Outputs(inhibited=True, speed_cmd=self.cmd,
@@ -165,16 +223,15 @@ class CarController:
 
         if (c.ASSIST_ENABLED and imu_ok and math.isfinite(yaw_rate)
                 and steer_in == 0.0 and self.cmd > c.ASSIST_MIN_SPEED):
-            # Bound heading to avoid accumulating correction indefinitely at saturation.
-            limit = c.ASSIST_MAX / c.ASSIST_KP if c.ASSIST_KP > 0.0 else 0.0
-            self.heading = clamp(self.heading + yaw_rate * dt, -limit, limit)
-            out.assist = clamp(c.ASSIST_KP * self.heading + c.ASSIST_KD * yaw_rate,
-                               -c.ASSIST_MAX, c.ASSIST_MAX)
+            out.assist = self._heading_pid(yaw_rate, dt)
+            self._learn_trim(target, yaw_rate, out.assist, dt)
         else:
-            self.heading = 0.0
+            self._reset_heading()
         out.steer = clamp(steer_in + out.assist, -1.0, 1.0)
+        trim = self.alignment.offsets[self.level]
         out.motor_left, out.motor_right = mix_differential(
             self.cmd, out.steer, c.DIFFERENTIAL_GAIN, cap,
-            c.LEFT_MOTOR_TRIM, c.RIGHT_MOTOR_TRIM)
+            c.LEFT_MOTOR_TRIM * (1.0 + min(trim, 0.0)),
+            c.RIGHT_MOTOR_TRIM * (1.0 - max(trim, 0.0)))
         self._last_motors = (out.motor_left, out.motor_right)
         return out

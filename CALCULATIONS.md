@@ -39,6 +39,30 @@ These are **ESC throttle fractions**, not wheel speeds or guaranteed torque.
 ESC minimum-command deadband and motor startup thresholds break the ideal ratio
 near zero. Equal throttle also need not produce equal RPM on the ground.
 
+### Heading hold and alignment
+
+With the stick centred, the MPU6050 reports positive yaw for a left turn.
+The controller filters yaw rate using `alpha = dt / (tau + dt)` and integrates
+the filtered rate to estimate heading error relative to the start of the
+straight. Positive error requests positive steering, favouring the left motor
+to turn right. The PID combines heading error, its integral and filtered yaw
+rate. The integral contribution is limited to one third of `ASSIST_MAX`.
+
+The signed preset offset `b` scales the configured trims before the mixer.
+Positive values reduce the right command, negative values reduce the left.
+
+```text
+tL = LEFT_MOTOR_TRIM  × (1 + min(b, 0))
+tR = RIGHT_MOTOR_TRIM × (1 - max(b, 0))
+```
+
+For small steering corrections, the mixer changes the relative left/right
+command difference by about `2 × g × s`. During steady straight driving, the
+controller uses that approximation to transfer a limited amount of persistent
+integral correction into the preset offset. It subtracts the transferred
+amount from the integral term. The local trim file records the offsets and
+manual locks. It contains no wheel speed measurements.
+
 ## 2. Throttle presets
 
 For the retained configuration, fully charged nominal no-load motor speed is:
@@ -160,10 +184,9 @@ does not necessarily actively slow that wheel.
 
 ## 5. Verification
 
-`python3 test_logic.py` checks steering signs, ratio preservation at saturation,
-trim, caps after preset changes, zero-drive override, reconnect rearm, invalid
-inputs, gyro sign, partial output failures and a mocked main-loop drive sequence.
-It also tests the equations above with explicit numerical reference cases.
+`python3 test_logic.py` checks simulated heading correction, motor mismatch in
+both directions, D-pad events, saved trim, preset caps, stop overrides,
+rearming and a mocked main-loop drive sequence.
 `python3 physics.py` reports the known mass/weight and refuses to invent geometry.
 Tests use no Raspberry Pi or motors and do not establish real-world performance.
 

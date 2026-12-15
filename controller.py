@@ -18,6 +18,7 @@ class DualSense:
         self.code_down = ecodes.ecodes[cfg.BUTTON_SPEED_DOWN]
         self._lock = threading.Lock()
         self._presses = []
+        self._hat_x = self._hat_y = 0
         self.connected = False
         self.name = ""
         self.steer = self.throttle = self.brake = 0.0
@@ -59,6 +60,26 @@ class DualSense:
                 self.brake = v
 
     # ---------- background thread ----------
+    def _event(self, ev):
+        if ev.type == ecodes.EV_ABS and ev.code in self._ranges:
+            self._apply(ev.code, ev.value)
+            return
+        with self._lock:
+            # Linux reports the D-pad as two signed axes. Ignore holds and releases.
+            if ev.type == ecodes.EV_ABS and ev.code == ecodes.ABS_HAT0X:
+                if ev.value and ev.value != self._hat_x:
+                    self._presses.append("right" if ev.value > 0 else "left")
+                self._hat_x = ev.value
+            elif ev.type == ecodes.EV_ABS and ev.code == ecodes.ABS_HAT0Y:
+                if ev.value and ev.value != self._hat_y:
+                    self._presses.append("reset" if ev.value > 0 else "auto")
+                self._hat_y = ev.value
+            elif ev.type == ecodes.EV_KEY and ev.value == 1:
+                if ev.code == self.code_up:
+                    self._presses.append(+1)
+                elif ev.code == self.code_down:
+                    self._presses.append(-1)
+
     def _run(self):
         while True:
             dev = self._find()
@@ -75,20 +96,14 @@ class DualSense:
                     self.connected = True
                 print(f"[PAD] Connected: {dev.name}")
                 for ev in dev.read_loop():
-                    if ev.type == ecodes.EV_ABS and ev.code in self._ranges:
-                        self._apply(ev.code, ev.value)
-                    elif ev.type == ecodes.EV_KEY and ev.value == 1:   # pressed
-                        with self._lock:
-                            if ev.code == self.code_up:
-                                self._presses.append(+1)
-                            elif ev.code == self.code_down:
-                                self._presses.append(-1)
+                    self._event(ev)
             except OSError:
                 pass
             finally:
                 with self._lock:
                     self.connected = False
                     self._presses.clear()
+                    self._hat_x = self._hat_y = 0
                     self.steer = self.throttle = self.brake = 0.0
                 try:
                     dev.close()

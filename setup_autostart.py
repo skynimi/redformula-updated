@@ -28,7 +28,7 @@ def main():
     if os.geteuid() != 0:
         raise SystemExit("Run sudo /usr/bin/python3 setup_autostart.py")
     for name in ("main.py", "emergency_stop.py", "config.py", "controller.py",
-                 "control.py", "actuators.py", "pwm.py", UNIT.name):
+                 "control.py", "actuators.py", "pwm.py", "alignment.py", "imu.py", UNIT.name):
         if not (PROJECT / name).is_file():
             raise SystemExit(f"Missing {PROJECT / name}. Use the complete project folder.")
     check = subprocess.run(["/usr/bin/python3", "-I", "-c", "import smbus, evdev"])
