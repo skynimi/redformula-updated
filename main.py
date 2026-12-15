@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Front differential drive: sudo python3 main.py [--no-imu]."""
+"""Front differential drive with peak-range MPU-6050 gyro boost: sudo python3 main.py [--no-imu]."""
 import signal
 import struct
 import sys
@@ -23,6 +23,12 @@ ACCEL_XOUT_H = 0x3B
 
 ACCEL_SCALE = 16384.0  # +/- 2g
 GYRO_SCALE = 131.0     # +/- 250 deg/s
+
+# --- Aggressive Gyro Boost Tuning ---
+EXTRA_YAW_GAIN = 0.020   # Higher = stronger straight-line correction; lower if it wobbles
+EXTRA_YAW_SIGN = 1       # Flip to -1 if it turns HARDER into the drift
+TARGET_YAW_RATE = 120.0  # Expected deg/s at full steering stick
+PEAK_THROTTLE = 1.0      # 1.0 = 100% peak motor output
 
 
 class MPU6050:
@@ -105,6 +111,7 @@ def main():
         period = 1.0 / cfg.LOOP_HZ
         last = next_t = time.perf_counter()
         last_print, last_level, imu_errors = 0.0, -1, 0
+
         while True:
             now = time.perf_counter()
             dt, last = now - last, now
@@ -115,7 +122,7 @@ def main():
                 if car.level != last_level:
                     last_level = car.level
                     pad.set_lightbar(*LEVEL_COLOURS[car.level % len(LEVEL_COLOURS)])
-                    print(f"[PRESET] ~{car.rpm_limit():g} motor rpm; throttle cap {car.max_cmd():.1%}")
+                    print(f"[PRESET] ~{car.rpm_limit()} motor rpm; throttle cap {car.max_cmd():.1%}")
 
             yaw, imu_ok = 0.0, False
             if imu is not None:
@@ -127,16 +134,31 @@ def main():
                     imu_errors += 1
                     if imu_errors == 10:
                         print("[IMU] read errors - check the gyro wiring")
+
             out = car.update(steer, throttle, brake, connected, yaw, imu_ok, dt, now)
-            drive.write(out.motor_left, out.motor_right)  # trim already applied inside cap
+
+            left_cmd = out.motor_left
+            right_cmd = out.motor_right
+            extra_corr = 0.0
+
+            # Full-range gyro boost while actively driving
+            if imu_ok and not out.inhibited and not out.braking and out.speed_cmd > 0.05:
+                target_yaw = out.steer * TARGET_YAW_RATE
+                yaw_error = yaw - target_yaw
+                extra_corr = yaw_error * EXTRA_YAW_GAIN * EXTRA_YAW_SIGN
+
+                left_cmd = max(0.0, min(PEAK_THROTTLE, left_cmd - extra_corr))
+                right_cmd = max(0.0, min(PEAK_THROTTLE, right_cmd + extra_corr))
+
+            drive.write(left_cmd, right_cmd)
+
             if now - last_print > 1.0 / cfg.STATUS_PRINT_HZ:
                 last_print = now
                 state = "INHIBITED" if out.inhibited else "ZERO-DRIVE" if out.braking else "DRIVE"
-                if out.inhibited and (out.motor_left or out.motor_right):
-                    state = "INHIBITED (ramping down)"
                 print(f"{'PAD' if connected else 'NO-PAD'} {state:10s} "
-                      f"base={out.speed_cmd:5.1%} L={out.motor_left:5.1%} R={out.motor_right:5.1%} "
-                      f"steer={out.steer:+.2f} assist={out.assist:+.3f} yaw={yaw:+6.1f}")
+                      f"base={out.speed_cmd:5.1%} L={left_cmd:5.1%} R={right_cmd:5.1%} "
+                      f"steer={out.steer:+.2f} boost={extra_corr:+.3f} yaw={yaw:+6.1f}")
+
             next_t += period
             delay = next_t - time.perf_counter()
             if delay > 0:
