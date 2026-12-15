@@ -62,6 +62,10 @@ def validate_config(c):
     for name in ("ASSIST_KP", "ASSIST_KI", "ASSIST_KD", "ESC_ARM_SECONDS"):
         bounded(name, 0.0, math.inf)
     bounded("YAW_FILTER_TAU_S", 0.0, 1.0)
+    bounded("LOW_SPEED_PID_GAIN", 1.0, 3.0)
+    bounded("STRAIGHT_RIGHT_BOOST", 0.0, 0.10)
+    bounded("RIGHT_BOOST_DEG", 0.0, 30.0, strict_lo=True)
+    bounded("TRIM_MIN_CMD", 0.0, 1.0)
     bounded("TRIM_LIMIT", 0.0, 0.25, strict_lo=True)
     bounded("TRIM_STEP", 0.0, c.TRIM_LIMIT, strict_lo=True)
     bounded("TRIM_LEARN_DELAY_S", 0.0, math.inf)
@@ -88,6 +92,8 @@ class Outputs:
     braking: bool = False       # zero-drive request; not verified physical braking
     inhibited: bool = False
     speed_cmd: float = 0.0      # legacy name: base THROTTLE command, not speed
+    right_boost: float = 0.0
+    tracking: str = "stopped"
 
 
 class CarController:
@@ -131,10 +137,13 @@ class CarController:
         alpha = dt / (c.YAW_FILTER_TAU_S + dt)
         self.filtered_yaw += alpha * (yaw - self.filtered_yaw)
         self.heading = clamp(self.heading + self.filtered_yaw * dt, -30.0, 30.0)
-        pd = c.ASSIST_KP * self.heading + c.ASSIST_KD * self.filtered_yaw
+        # A given steering fraction makes a smaller pulse difference at low drive.
+        # Schedule on actual base command, so changing presets cannot jump the gain.
+        gain = 1.0 + (c.LOW_SPEED_PID_GAIN - 1.0) * max(0.0, 1.0 - 2.0 * self.cmd)
+        pd = gain * (c.ASSIST_KP * self.heading + c.ASSIST_KD * self.filtered_yaw)
         # Limit stored bias and only integrate toward saturation if there is room.
         bound = c.ASSIST_MAX / 3
-        candidate = clamp(self._integral + c.ASSIST_KI * self.heading * dt, -bound, bound)
+        candidate = clamp(self._integral + gain * c.ASSIST_KI * self.heading * dt, -bound, bound)
         if abs(pd + candidate) <= c.ASSIST_MAX or (pd + candidate) * self.heading < 0:
             self._integral = candidate
         return clamp(pd + self._integral, -c.ASSIST_MAX, c.ASSIST_MAX)
@@ -143,7 +152,7 @@ class CarController:
         """Transfer persistent steering effort to the active preset during steady driving."""
         c = self.c
         if (not c.AUTO_TRIM_ENABLED or self.alignment.manual[self.level]
-                or self.cmd < 0.08 or abs(self.cmd - target) > 0.005
+                or self.cmd < c.TRIM_MIN_CMD or abs(self.cmd - target) > 0.005
                 or abs(yaw) > 10.0 or abs(assist) >= c.ASSIST_MAX):
             self._steady_target = None
             self._steady_time = 0.0
@@ -181,7 +190,7 @@ class CarController:
         self._reset_heading()
         self.cmd = min(self.cmd * scale, cap)
         self._last_motors = (min(left * scale, cap), min(right * scale, cap))
-        return Outputs(inhibited=True, speed_cmd=self.cmd,
+        return Outputs(inhibited=True, speed_cmd=self.cmd, tracking="ramp",
                        motor_left=self._last_motors[0], motor_right=self._last_motors[1])
 
     def update(self, steer_raw, throttle_raw, brake_raw, connected,
@@ -221,17 +230,29 @@ class CarController:
         self.cmd = min(self.cmd, cap)  # a lower preset takes effect immediately
         out = Outputs(speed_cmd=self.cmd)
 
-        if (c.ASSIST_ENABLED and imu_ok and math.isfinite(yaw_rate)
-                and steer_in == 0.0 and self.cmd > c.ASSIST_MIN_SPEED):
+        if steer_in:
+            out.tracking = "steering"
+        elif not c.ASSIST_ENABLED:
+            out.tracking = "disabled"
+        elif not imu_ok or not math.isfinite(yaw_rate):
+            out.tracking = "no-imu"
+        elif self.cmd <= max(c.ASSIST_MIN_SPEED, c.ESC_START_DEADBAND):
+            out.tracking = "low" if self.cmd else "stopped"
+        else:
+            out.tracking = "hold"
             out.assist = self._heading_pid(yaw_rate, dt)
             self._learn_trim(target, yaw_rate, out.assist, dt)
-        else:
+        if out.tracking != "hold":
             self._reset_heading()
         out.steer = clamp(steer_in + out.assist, -1.0, 1.0)
         trim = self.alignment.offsets[self.level]
+        # Right drift is a negative heading error. Only reinforce a leftward
+        # correction while driving. At the cap the mixer reduces the left side.
+        if target > 0 and out.assist < 0:
+            out.right_boost = c.STRAIGHT_RIGHT_BOOST * clamp(-self.heading / c.RIGHT_BOOST_DEG, 0, 1)
         out.motor_left, out.motor_right = mix_differential(
             self.cmd, out.steer, c.DIFFERENTIAL_GAIN, cap,
             c.LEFT_MOTOR_TRIM * (1.0 + min(trim, 0.0)),
-            c.RIGHT_MOTOR_TRIM * (1.0 - max(trim, 0.0)))
+            c.RIGHT_MOTOR_TRIM * (1.0 - max(trim, 0.0)) * (1.0 + out.right_boost))
         self._last_motors = (out.motor_left, out.motor_right)
         return out

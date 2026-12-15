@@ -58,13 +58,67 @@ class TrackingTests(unittest.TestCase):
         for i in range(300):
             self.tick(2, steer=.5)
             self.tick(2, throttle=.9 if i % 2 else .4)
-        for _ in range(60):
+        # Let R2 settle for less than the configured learning window.
+        for _ in range(int(config.TRIM_LEARN_DELAY_S * config.LOOP_HZ) - 1):
             self.tick(2)
+        self.assertFalse(self.car.alignment.dirty)
         for _ in range(100):
             self.tick(2, throttle=0)
         for _ in range(200):
             self.tick(2, imu=False)
         self.assertFalse(self.car.alignment.dirty)
+
+    def test_light_green_throttle_corrects_right_pull_and_learns(self):
+        for _ in range(200):
+            out = self.tick(-2, throttle=.20)
+        self.assertGreater(out.speed_cmd, config.TRIM_MIN_CMD)
+        self.assertLess(out.speed_cmd, .05)
+        self.assertEqual(out.tracking, "hold")
+        self.assertLess(out.assist, 0)
+        self.assertGreater(out.motor_right, out.motor_left)
+        self.assertLess(self.car.alignment.offsets[0], 0)
+        self.assertEqual(self.car.alignment.offsets[1:], [0, 0])
+
+    def test_right_boost_tracks_drift_and_respects_caps(self):
+        for level in range(3):
+            self.car.change_level(level - self.car.level)
+            for _ in range(100):
+                out = self.tick(throttle=.50)
+            self.assertEqual(out.motor_right, out.motor_left)
+            for _ in range(10):
+                out = self.tick(yaw=-5, throttle=.50)
+            self.assertGreater(out.right_boost, 0)
+            self.assertLess(out.right_boost, config.STRAIGHT_RIGHT_BOOST)
+            for _ in range(30):
+                out = self.tick(yaw=-5, throttle=.50)
+            self.assertAlmostEqual(out.right_boost, config.STRAIGHT_RIGHT_BOOST)
+            self.assertGreater(out.motor_right, out.motor_left)
+            self.assertEqual(self.tick(throttle=0).right_boost, 0)
+            self.assertEqual(self.tick(steer=.3, throttle=.5).right_boost, 0)
+            for _ in range(100):
+                out = self.tick()
+                self.assertLessEqual(max(out.motor_left, out.motor_right), self.car.max_cmd())
+            self.assertEqual(out.right_boost, 0)
+            for _ in range(20):
+                turn = self.tick(yaw=-10)
+            self.assertGreater(turn.right_boost, 0)
+            self.assertLess(turn.motor_left, turn.motor_right)
+            self.assertAlmostEqual(turn.motor_right, self.car.max_cmd())
+            self.assertEqual(self.tick(brake=1).right_boost, 0)
+
+    def test_assist_diagnostics_and_neutral_bias_setting(self):
+        with patch.object(config, "STRAIGHT_RIGHT_BOOST", 0):
+            self.assertEqual(self.tick(throttle=0).tracking, "stopped")
+            for _ in range(30):
+                out = self.tick(throttle=.40)
+            self.assertEqual(out.motor_left, out.motor_right)
+            self.assertEqual(self.tick(steer=.1).tracking, "steering")
+            self.assertEqual(self.tick(imu=False).tracking, "no-imu")
+        for name, value in (("STRAIGHT_RIGHT_BOOST", -.01), ("STRAIGHT_RIGHT_BOOST", .5),
+                            ("RIGHT_BOOST_DEG", 0), ("TRIM_MIN_CMD", float("nan")),
+                            ("LOW_SPEED_PID_GAIN", 5)):
+            with patch.object(config, name, value), self.assertRaises(ValueError):
+                CarController(config)
 
     def test_manual_lock_resume_and_independent_levels(self):
         a = self.car.alignment

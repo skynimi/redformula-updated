@@ -2,6 +2,7 @@
 import contextlib
 import importlib
 import io
+import struct
 import sys
 import tempfile
 import types
@@ -15,6 +16,36 @@ from imu import MPU6050
 
 
 class DriveLoopTests(unittest.TestCase):
+    def test_sensor_flips_xy_only_and_preserves_right_yaw(self):
+        with patch.dict(sys.modules, {"smbus": Mock()}), patch("imu.time.sleep"):
+            sensor = MPU6050()
+            sensor.gyro_offset = [10, -20, 30]
+            sensor.bus.read_i2c_block_data.return_value = struct.pack(
+                ">7h", 16384, -8192, 4096, 0, 141, -282, -1280)
+            accel, gyro = sensor.read()
+            self.assertEqual(accel, (-1, .5, .25))
+            self.assertEqual(gyro, (-1, 2, -10))
+            self.assertEqual(gyro[main.cfg.YAW_AXIS] * main.cfg.YAW_SIGN, -10)
+
+    def test_preview_never_opens_pwm_or_writes_saved_trim(self):
+        pad = Mock()
+        pad.read.side_effect = [(0, 0, 0, True, ["left"]), (0, .3, 0, True, []),
+                                KeyboardInterrupt()]
+        fake = types.SimpleNamespace(DualSense=lambda cfg: pad)
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            path = Path(folder) / "alignment.json"
+            stack.enter_context(patch.object(main, "TRIM_FILE", path))
+            stack.enter_context(patch.dict(sys.modules, {"controller": fake}))
+            pwm = stack.enter_context(patch.object(main, "FrontDrive"))
+            stack.enter_context(patch.object(main.signal, "signal"))
+            stack.enter_context(patch.object(sys, "argv", ["main.py", "--dry-run", "--no-imu"]))
+            log = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            main.main()
+            pwm.assert_not_called()
+            self.assertFalse(path.exists())
+            self.assertIn("[PREVIEW]", log.getvalue())
+            self.assertIn("[TRIM]", log.getvalue())
+
     def test_dpad_taps_release_and_presets(self):
         codes = types.SimpleNamespace(EV_ABS=3, EV_KEY=1, ABS_HAT0X=16, ABS_HAT0Y=17,
                                       ecodes=dict(ABS_X=0, ABS_Z=2, ABS_RZ=5,

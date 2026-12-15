@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Front differential drive with PID heading hold: sudo python3 main.py [--no-imu]."""
+"""Front differential drive with PID heading hold and a motor-free preview."""
+import argparse
 import signal
 from pathlib import Path
-import sys
 import time
 
 import config as cfg
@@ -26,6 +26,11 @@ def _sigterm(*_):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-imu", action="store_true", help="run without gyro assistance")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="show live commands without opening PWM or saving trim")
+    args = parser.parse_args()
     from controller import DualSense
 
     car = CarController(cfg)  # validate settings before touching hardware
@@ -35,12 +40,15 @@ def main():
         print(f"[TRIM] Using zero preset offsets: {exc}")
     signal.signal(signal.SIGTERM, _sigterm)
     print(f"=== RedFormula FRONT differential drive | mass {cfg.CAR_MASS_KG:.2f} kg ===")
-    drive = FrontDrive(cfg)
+    drive = None if args.dry_run else FrontDrive(cfg)
     imu = None
     try:
-        print(f"[ESC] arming at zero drive for at least {cfg.ESC_ARM_SECONDS}s...")
-        arm_end = time.monotonic() + cfg.ESC_ARM_SECONDS
-        if "--no-imu" not in sys.argv:
+        if args.dry_run:
+            print("[PREVIEW] PWM outputs disabled. Trim changes will not be saved.")
+        else:
+            print(f"[ESC] arming at zero drive for at least {cfg.ESC_ARM_SECONDS}s...")
+        arm_end = time.monotonic() + (0 if args.dry_run else cfg.ESC_ARM_SECONDS)
+        if not args.no_imu:
             try:
                 imu = MPU6050(cfg.I2C_BUS, cfg.IMU_ADDRESS)
                 print("[IMU] calibrating - keep the car still...")
@@ -94,11 +102,12 @@ def main():
 
             out = car.update(steer, throttle, brake, connected, yaw, imu_ok, dt, now)
 
-            drive.write(out.motor_left, out.motor_right)
-            # Disk writes can block. Only save after sending zero to both ESCs.
-            if not out.speed_cmd and car.alignment.dirty and now >= next_save:
-                save_trim(car)
-                next_save = now + 1.0
+            if drive is not None:
+                drive.write(out.motor_left, out.motor_right)
+                # Disk writes can block. Only save after sending zero to both ESCs.
+                if not out.speed_cmd and car.alignment.dirty and now >= next_save:
+                    save_trim(car)
+                    next_save = now + 1.0
 
             if now - last_print > 1.0 / cfg.STATUS_PRINT_HZ:
                 last_print = now
@@ -108,9 +117,10 @@ def main():
                 mode = "manual" if car.alignment.manual[car.level] else "auto"
                 if mode == "auto" and not (imu_ok and cfg.ASSIST_ENABLED and cfg.AUTO_TRIM_ENABLED):
                     mode = "fixed"
-                print(f"{'PAD' if connected else 'NO-PAD'} {state:10s} "
-                      f"base={out.speed_cmd:5.1%} L={out.motor_left:5.1%} R={out.motor_right:5.1%} "
-                      f"steer={out.steer:+.2f} assist={out.assist:+.3f} yaw={yaw:+6.1f} "
+                print(f"{'[PREVIEW] ' if args.dry_run else ''}{'PAD' if connected else 'NO-PAD'} {state:10s} "
+                      f"base={out.speed_cmd:.2%} L={out.motor_left:.2%} R={out.motor_right:.2%} "
+                      f"stick={steer:+.2f} track={out.tracking} Rboost={out.right_boost:.1%} "
+                      f"assist={out.assist:+.3f} yaw={yaw:+6.1f} "
                       f"heading={car.heading:+.2f} trim={car.alignment.offsets[car.level]:+.2%} {mode}")
 
             next_t += period
@@ -122,13 +132,14 @@ def main():
     except KeyboardInterrupt:
         print("\nStopping...")
     finally:
-        errors = drive.stop()
+        errors = drive.stop() if drive is not None else []
         if imu is not None:
             imu.bus.close()
         if errors:
             raise RuntimeError("Could not send zero drive to every ESC")
-        save_trim(car)
-        print("Both front ESCs commanded to zero drive. The car may still coast.")
+        if drive is not None:
+            save_trim(car)
+            print("Both front ESCs commanded to zero drive. The car may still coast.")
 
 
 if __name__ == "__main__":

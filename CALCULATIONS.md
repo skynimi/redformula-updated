@@ -53,8 +53,15 @@ Positive values reduce the right command, negative values reduce the left.
 
 ```text
 tL = LEFT_MOTOR_TRIM  × (1 + min(b, 0))
-tR = RIGHT_MOTOR_TRIM × (1 - max(b, 0))
+tR = RIGHT_MOTOR_TRIM × (1 - max(b, 0)) × (1 + right_boost)
 ```
+
+When heading hold requests leftward steering with R2 pressed, the extra
+right-side factor is `STRAIGHT_RIGHT_BOOST × clamp(-heading / RIGHT_BOOST_DEG, 0, 1)`.
+Otherwise it is zero. The normal mixer applies its common scale after this
+adjustment. All three PID gains use a multiplier of
+`1 + (LOW_SPEED_PID_GAIN - 1) × max(0, 1 - 2 × u)`, where `u` is base throttle.
+The steering limit stays the same at every speed.
 
 For small steering corrections, the mixer changes the relative left/right
 command difference by about `2 × g × s`. During steady straight driving, the

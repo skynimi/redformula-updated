@@ -38,13 +38,16 @@ ESC_START_DEADBAND = 0.02   # below this command, send ESC_MIN_US
 DIFFERENTIAL_GAIN = 0.60    # starting tuning value, NOT calculated from mass
 LEFT_MOTOR_TRIM = 1.00
 RIGHT_MOTOR_TRIM = 1.00    # pulls LEFT with assist off -> reduce slightly
+STRAIGHT_RIGHT_BOOST = 0.02  # max extra right-side multiplier for measured right drift
+RIGHT_BOOST_DEG = 1.0        # reach the full boost at this much right heading error
 
 # Each speed preset has an additional signed trim. Positive reduces the right.
 TRIM_STEP = 0.01           # one percentage point per D-pad tap
 TRIM_LIMIT = 0.10          # maximum reduction on either side
 AUTO_TRIM_ENABLED = True
-TRIM_LEARN_DELAY_S = 0.75  # minimum steady, centred drive before learning
-TRIM_LEARN_RATE = 0.005    # maximum change per second
+TRIM_MIN_CMD = 0.035       # green mode at roughly 18% R2
+TRIM_LEARN_DELAY_S = 0.50  # minimum steady, centred drive before learning
+TRIM_LEARN_RATE = 0.010    # maximum change per second
 
 # DualSense Edge over Bluetooth.
 CONTROLLER_NAME_MATCH = "DualSense"
@@ -69,7 +72,8 @@ ASSIST_KP = 0.010           # steering fraction / degree
 ASSIST_KI = 0.002           # steering fraction / (degree * second)
 ASSIST_KD = 0.002           # steering fraction / (degree/second)
 ASSIST_MAX = 0.15
-ASSIST_MIN_SPEED = 0.05     # command threshold, not measured vehicle speed
+ASSIST_MIN_SPEED = 0.03     # above the ESC deadband, including light R2 in green
+LOW_SPEED_PID_GAIN = 1.75   # strongest at light throttle, fades to 1 by half command
 YAW_FILTER_TAU_S = 0.04    # first-order low-pass time constant
 I2C_BUS = 1
 IMU_ADDRESS = 0x68

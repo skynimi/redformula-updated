@@ -19,7 +19,7 @@ opens a servo PWM channel. `test_servo.py` has been removed.
 | L2 | Any input above deadzone immediately commands **both ESCs to minimum**; release R2 before releasing L2 if you want to remain stopped |
 | Release R2 | Ramps drive down at `COAST_RATE`, then coasts; this is not an instant power cut |
 | Circle / Square | Raise / lower the throttle cap. Green 23.8%, orange 47.6%, red 100% |
-| Gyro assist | Filtered PID heading hold while the steering stick is centred |
+| Gyro assist | Filtered PID heading hold with extra right-motor correction when the car veers right |
 | D-pad left / right | Adjust the active preset by one percentage point per tap and switch it to manual trim |
 | D-pad up / down | Resume automatic trim / clear this preset and resume learning |
 | PAD INHIBITED after a brief loop delay | Both motor commands ramp down together. Release both triggers after zero drive to rearm |
@@ -194,6 +194,41 @@ enable driving.
 
 ### Straight-line alignment
 
+The gyro test and the driver both invert X and Y once. Z is unchanged.
+With the board flat, the car uses Z for yaw. A right turn should give
+negative yaw. While the stick is centred, a rightward heading error adds up
+to **2% of the right motor command** before the preset cap. This rises
+gradually to 2% at one degree of error. It only reinforces a leftward
+correction with R2 pressed. At the cap the mixer can reduce the left
+command while keeping the right at the limit. A straight, balanced car
+gets no extra bias at zero heading error.
+
+#### Check the correction without powering the motors
+
+Use the updated repository. Older versions of `main.py` ignored unknown
+arguments. Disconnect motor power and stop the service before testing.
+
+```bash
+sudo systemctl stop f1car
+git pull --ff-only && python3 test_logic.py && sudo python3 main.py --dry-run
+```
+
+Wait for calibration and release both triggers. Check for `[PREVIEW]`.
+This mode reads the real controller and gyro without opening PWM or saving
+trim changes. Hold R2 about a third down in green, centre the stick and
+rotate the chassis slightly to the right by hand. Look for `track=hold`,
+negative `yaw` during rotation, negative `assist` and a positive `Rboost`.
+With neutral trims, R should exceed L. Release R2 and press L2 to clear
+the heading before checking the other direction. Press Ctrl+C to exit.
+
+If `track=steering` appears while the stick is centred, check the raw
+`stick` reading against `STICK_DEADZONE`. If `track=no-imu` appears, check
+the calibration and I²C messages. If the readings and commands are correct
+but the car keeps pulling right, verify that the left and right ESCs drive
+the expected wheels, then check tyre size, rear alignment and rolling drag.
+
+#### Tune each preset
+
 1. Stop the service and disconnect motor power. Run `sudo python3 test_imu.py`.
    Keep the car still for calibration. Turn the car left by hand and check
    for **positive yaw**, then right for **negative yaw**. Correct `YAW_AXIS`
@@ -215,9 +250,10 @@ turn. It resets on steering input, a preset or trim change, low drive, loss
 of gyro data, braking or inhibition. No extra boost is applied after mixing.
 All drive commands stay within the active preset cap.
 
-By default, learning requires at least 0.75 seconds of steady straight drive
-above 8% base command. It pauses on high yaw, saturated assist or an invalid
-gyro reading. The adjustment is limited to 0.5 percentage points per second
+By default, heading hold starts above 3% base command. Learning requires
+at least 0.50 seconds of steady straight drive at 3.5% base command or more.
+It pauses on high yaw, saturated assist or an invalid gyro reading.
+The adjustment is limited to one percentage point per second
 and 10% total per preset. Learning cannot distinguish motor imbalance from
 a sloping surface, tyre slip or gyro bias. Reset a bad correction with Down.
 
@@ -257,6 +293,9 @@ All settings live in `config.py`.
 |---|---|
 | `DIFFERENTIAL_GAIN = 0.60` | At full stick, raw commands have ratio 1.6:0.4 (4:1). Initial tuning choice, not derived from mass |
 | `LEFT_MOTOR_TRIM`, `RIGHT_MOTOR_TRIM` | Global motor multipliers applied in addition to the per-preset D-pad trim. Leave both at 1.00 for a fresh alignment. |
+| `STRAIGHT_RIGHT_BOOST`, `RIGHT_BOOST_DEG` | Maximum right-side increase and the rightward heading error that reaches it. Set the boost to 0 to restore symmetric correction. |
+| `LOW_SPEED_PID_GAIN` | Multiplier at low drive. Fades to 1 at 50% base command. Set to 1 for fixed gains. |
+| `ASSIST_MIN_SPEED`, `TRIM_MIN_CMD` | Minimum base throttle for heading hold and learning. These are command fractions, independent of the selected preset. |
 | `TRIM_STEP`, `TRIM_LIMIT` | Manual step and maximum per-preset reduction |
 | `AUTO_TRIM_ENABLED`, `TRIM_LEARN_DELAY_S`, `TRIM_LEARN_RATE` | Enable automatic trim and set its steady-drive delay and maximum change per second |
 | `ACCEL_RATE` | Base-command rise in fraction per second, not m/s² |
