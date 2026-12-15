@@ -69,5 +69,6 @@ YAW_SIGN = 1                # positive yaw MUST mean turning left
 GYRO_CAL_SECONDS = 2.0
 
 LOOP_HZ = 100
-MAX_LOOP_DT_S = 0.10        # detected loop overrun -> zero drive + neutral rearm
+MAX_LOOP_DT_S = 0.10        # inhibit above this interval, cut drive at twice it
+INHIBIT_RAMP_S = 0.60       # includes the first late interval; 0 disables the ramp
 STATUS_PRINT_HZ = 4

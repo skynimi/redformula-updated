@@ -20,7 +20,8 @@ opens a servo PWM channel. `test_servo.py` has been removed.
 | Release R2 | Ramps drive down at `COAST_RATE`, then coasts; this is not an instant power cut |
 | Circle / Square | Raise / lower the throttle cap. Green 23.8%, orange 47.6%, red 100% |
 | Gyro assist | Small differential correction while the steering stick is centred |
-| Controller loss / detected loop overrun | Zero drive, then release both triggers to rearm |
+| PAD INHIBITED after a brief loop delay | Both motor commands ramp down together. Release both triggers after zero drive to rearm |
+| Controller loss, invalid input, long or repeated loop delay | Immediate zero drive, then release both triggers to rearm |
 | Reverse / stationary spin | Not implemented: existing ESC interface is forward-only |
 | ABS | Removed. A yaw sensor cannot measure wheel lock; no wheel-speed feedback exists |
 
@@ -187,9 +188,24 @@ sudo python3 main.py --no-imu
 ```
 
 Keep still at startup. **Release both triggers** after startup or reconnection to
-enable driving. If a main-loop interval exceeds 100 ms, drive is inhibited until
-both triggers are released again. This detects an overrun only when the process
-resumes; it is **not** an independent hardware watchdog. A hung process/Pi,
+enable driving.
+
+### PAD INHIBITED
+
+With the controller connected, a single loop interval over 100 ms and under
+200 ms starts a gradual slowdown. **The motors can still receive power while
+the display says INHIBITED.** Both commands fall in proportion to their last
+values, reaching zero in 0.6 seconds including the delay. For example, after
+a 120 ms gap, each command drops to 80% of its previous value and ramps down
+over the remaining 480 ms. New steering, gyro corrections and R2 input cannot
+increase either output. Once both commands reach zero, release both triggers
+to rearm.
+
+L2, controller loss (`NO-PAD`), invalid control inputs, a gap of 200 ms or
+longer, or another overrun during the ramp immediately command zero drive.
+Startup and reconnection never restore previous motor commands.
+
+The software detects a delay only when the loop resumes. A hung process/Pi,
 stale controller device or retained hardware PWM can keep its last command;
 a physical power disconnect and a suitably designed independent watchdog are
 needed for stronger protection. A controller event device's reported
@@ -205,6 +221,7 @@ All settings live in `config.py`.
 | `LEFT_MOTOR_TRIM`, `RIGHT_MOTOR_TRIM` | Compensate drive mismatch; set with gyro assist off, then re-enable it. Pulls left → reduce right trim; pulls right → increase it slightly |
 | `ACCEL_RATE` | Base-command rise in fraction per second, not m/s² |
 | `COAST_RATE` | Base-command fall in fraction per second. At the lowest cap, full R2 release takes roughly 0.95 s to reach zero command; physical coasting is additional |
+| `INHIBIT_RAMP_S = 0.60` | Slowdown duration in seconds for a brief loop delay, including the delay itself. Set to 0 for immediate zero drive. Maximum 1 second. |
 | `STEER_EXPO` | Increase towards 0.3 for less sensitivity near stick centre |
 | `ASSIST_KP`, `ASSIST_KD`, `ASSIST_MAX` | Start with small corrections; disable assist if it amplifies a turn, and verify gyro sign first |
 | `RPM_CALIBRATION` | Empirical command multiplier; does not create a true RPM limiter |

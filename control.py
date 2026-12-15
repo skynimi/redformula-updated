@@ -55,6 +55,7 @@ def validate_config(c):
             raise ValueError(f"{name} must be below 1")
     for name in ("STEER_EXPO", "ASSIST_MAX", "ASSIST_MIN_SPEED"):
         bounded(name, 0.0, 1.0)
+    bounded("INHIBIT_RAMP_S", 0.0, 1.0)
     bounded("DIFFERENTIAL_GAIN", 0.0, 1.0, strict_lo=True)
     for name in ("ASSIST_KP", "ASSIST_KD", "ESC_ARM_SECONDS"):
         bounded(name, 0.0, math.inf)
@@ -90,6 +91,8 @@ class CarController:
         self.cmd = 0.0
         self.heading = 0.0
         self.needs_neutral = True
+        self._last_motors = (0.0, 0.0)
+        self._ramp_remaining = 0.0
         self.full_rpm = cfg.MOTOR_KV * cfg.BATTERY_CELLS * cfg.CELL_MAX_VOLTAGE
 
     def rpm_limit(self):
@@ -104,28 +107,53 @@ class CarController:
 
     def _stop(self, *, inhibited=False, braking=False):
         self.cmd = self.heading = 0.0
+        self._last_motors = (0.0, 0.0)
+        self._ramp_remaining = 0.0
         return Outputs(inhibited=inhibited, braking=braking)
+
+    def _ramp_down(self, dt):
+        """Scale the last mixed outputs together so neither wheel can speed up."""
+        remaining = self._ramp_remaining - dt
+        if remaining <= 1e-9 or not any(self._last_motors):
+            return self._stop(inhibited=True)
+        left, right = self._last_motors
+        cap = self.max_cmd()
+        scale = min(remaining / self._ramp_remaining, cap / max(left, right))
+        self._ramp_remaining = remaining
+        self.heading = 0.0
+        self.cmd = min(self.cmd * scale, cap)
+        self._last_motors = (min(left * scale, cap), min(right * scale, cap))
+        return Outputs(inhibited=True, speed_cmd=self.cmd,
+                       motor_left=self._last_motors[0], motor_right=self._last_motors[1])
 
     def update(self, steer_raw, throttle_raw, brake_raw, connected,
                yaw_rate, imu_ok, dt, now):
         c = self.c
-        # Use the real elapsed interval: hiding an overrun with min(dt, ...) is unsafe.
         valid = all(math.isfinite(x) for x in (steer_raw, throttle_raw, brake_raw, dt, now))
-        if not connected or not valid or not 0 < dt <= c.MAX_LOOP_DT_S:
+        if not connected or not valid or dt <= 0:
             self.needs_neutral = True
             return self._stop(inhibited=True)
 
-        steer_in = expo(deadzone(clamp(steer_raw, -1.0, 1.0), c.STICK_DEADZONE), c.STEER_EXPO)
+        if dt > c.MAX_LOOP_DT_S:
+            # A second missed deadline must never extend the slowdown.
+            self.needs_neutral = True
+            if (dt >= 2 * c.MAX_LOOP_DT_S or self._ramp_remaining > 0
+                    or c.INHIBIT_RAMP_S == 0):
+                return self._stop(inhibited=True)
+            self._ramp_remaining = c.INHIBIT_RAMP_S
+
         throttle = deadzone(clamp(throttle_raw, 0.0, 1.0), c.TRIGGER_DEADZONE)
         brake = deadzone(clamp(brake_raw, 0.0, 1.0), c.TRIGGER_DEADZONE)
+        if brake > 0.0:
+            return self._stop(inhibited=self.needs_neutral, braking=True)
+        if self._ramp_remaining > 0:
+            return self._ramp_down(dt)
         if self.needs_neutral:
-            if throttle == 0.0 and brake == 0.0:
+            if throttle == 0.0:
                 self.needs_neutral = False
             return self._stop(inhibited=self.needs_neutral)
-        if brake > 0.0:
-            # Never pulse propulsion while the driver is asking to stop.
-            return self._stop(braking=True)
 
+        steer_in = expo(deadzone(clamp(steer_raw, -1.0, 1.0), c.STICK_DEADZONE), c.STEER_EXPO)
         cap = self.max_cmd()
         target = throttle * cap
         if target > self.cmd:
@@ -148,4 +176,5 @@ class CarController:
         out.motor_left, out.motor_right = mix_differential(
             self.cmd, out.steer, c.DIFFERENTIAL_GAIN, cap,
             c.LEFT_MOTOR_TRIM, c.RIGHT_MOTOR_TRIM)
+        self._last_motors = (out.motor_left, out.motor_right)
         return out

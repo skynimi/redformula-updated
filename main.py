@@ -132,6 +132,8 @@ def main():
             if now - last_print > 1.0 / cfg.STATUS_PRINT_HZ:
                 last_print = now
                 state = "INHIBITED" if out.inhibited else "ZERO-DRIVE" if out.braking else "DRIVE"
+                if out.inhibited and (out.motor_left or out.motor_right):
+                    state = "INHIBITED (ramping down)"
                 print(f"{'PAD' if connected else 'NO-PAD'} {state:10s} "
                       f"base={out.speed_cmd:5.1%} L={out.motor_left:5.1%} R={out.motor_right:5.1%} "
                       f"steer={out.steer:+.2f} assist={out.assist:+.3f} yaw={yaw:+6.1f}")
