@@ -102,7 +102,7 @@ Wi-Fi, then install dependencies:
 
 ```bash
 sudo apt update
-sudo apt install -y python3-evdev python3-smbus2 i2c-tools unzip
+sudo apt install -y python3-evdev python3-smbus python3-smbus2 i2c-tools unzip
 cd ~
 unzip RedFormula_Front_Drive.zip
 cd ~/f1car
@@ -209,17 +209,33 @@ commands, and ESC response/load can change the actual speed ratio at any power.
 
 ## Autostart (after successful manual tests)
 
-The existing service assumes the `pi` user and `/home/pi/f1car`. Edit both paths
-in `f1car.service` if your installation differs.
+On the Raspberry Pi, run these commands once from the folder containing
+`main.py`. The installer detects this folder and enables the existing
+`f1car.service` for the next boot. No login or terminal is required at boot.
 
 ```bash
-sudo cp ~/f1car/f1car.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now f1car
-journalctl -u f1car -f
+sudo /usr/bin/python3 setup_autostart.py
+systemctl is-enabled f1car
 ```
 
-Stop with `sudo systemctl stop f1car`. The service runs `emergency_stop.py` after
+The installer checks for `smbus` and `evdev` and saves a numbered backup when
+replacing a different service file. It does not start or restart the driver.
+The service runs the code in this folder as root, so restrict write access to
+trusted users. Rerun the installer if you move the folder.
+
+For the first reboot, disconnect motor power and keep the car still for gyro
+calibration. After boot, check the service and its logs with these commands.
+
+```bash
+systemctl status f1car
+sudo journalctl -u f1car -b -n 30
+```
+
+Stop the service with `sudo systemctl stop f1car` before running any manual
+motor tests or another copy of `main.py`. To stop it and disable future
+autostart, run `sudo systemctl disable --now f1car`.
+
+The service runs `emergency_stop.py` after
 exit and may restart after failure; restarting always requires neutral triggers.
 The stop helper attempts both ESCs independently, even if one output fails.
 It cannot guarantee a stopped vehicle or recover from hardware/power failure.
