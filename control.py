@@ -63,8 +63,10 @@ def validate_config(c):
         bounded(name, 0.0, math.inf)
     bounded("YAW_FILTER_TAU_S", 0.0, 1.0)
     bounded("LOW_SPEED_PID_GAIN", 1.0, 3.0)
-    bounded("STRAIGHT_RIGHT_BOOST", 0.0, 0.10)
-    bounded("RIGHT_BOOST_DEG", 0.0, 30.0, strict_lo=True)
+    bounded("RIGHT_BOOST_STEP", 0.0, 0.10, strict_lo=True)
+    bounded("RIGHT_BOOST_MAX", 0.0, 0.10)
+    bounded("RIGHT_BOOST_INTERVAL", 0.25, 5.0)
+    bounded("RIGHT_DRIFT_DPS", 0.0, 10.0, strict_lo=True)
     bounded("TRIM_MIN_CMD", 0.0, 1.0)
     bounded("TRIM_LIMIT", 0.0, 0.25, strict_lo=True)
     bounded("TRIM_STEP", 0.0, c.TRIM_LIMIT, strict_lo=True)
@@ -130,6 +132,8 @@ class CarController:
         self.heading = self.filtered_yaw = self._integral = 0.0
         self._steady_time = 0.0
         self._steady_target = None
+        self._right_boost = 0.0
+        self._drift_time = 0.0
 
     def _heading_pid(self, yaw, dt):
         # Positive yaw is a left turn. Positive steering corrects to the right.
@@ -148,10 +152,39 @@ class CarController:
             self._integral = candidate
         return clamp(pd + self._integral, -c.ASSIST_MAX, c.ASSIST_MAX)
 
+    def _step_right_boost(self, target, yaw, assist, dt):
+        """One timed step per sustained drift, held for this straight only."""
+        c = self.c
+        if (not target or not c.RIGHT_BOOST_MAX or self.alignment.manual[self.level]
+                or not c.AUTO_TRIM_ENABLED):
+            self._right_boost = self._drift_time = 0.0
+            return
+        # Require current and filtered motion in the same direction. A residual
+        # heading error alone must never keep adding steps after yaw stops.
+        threshold = c.RIGHT_DRIFT_DPS
+        if abs(self.cmd - target) > .005 or abs(yaw) > 30.0:
+            self._drift_time = 0.0
+            return
+        if yaw < 0 and self.filtered_yaw <= -threshold and assist < 0:
+            direction = 1
+        elif yaw > 0 and self.filtered_yaw >= threshold and assist > 0:
+            direction = -1
+        else:
+            self._drift_time = 0.0
+            return
+        if direction * self._drift_time < 0:
+            self._drift_time = 0.0
+        self._drift_time += direction * dt
+        if abs(self._drift_time) >= c.RIGHT_BOOST_INTERVAL:
+            self._right_boost = clamp(self._right_boost + direction * c.RIGHT_BOOST_STEP,
+                                      0.0, c.RIGHT_BOOST_MAX)
+            self._drift_time = 0.0
+
     def _learn_trim(self, target, yaw, assist, dt):
         """Transfer persistent steering effort to the active preset during steady driving."""
         c = self.c
         if (not c.AUTO_TRIM_ENABLED or self.alignment.manual[self.level]
+                or self._right_boost or self._drift_time > 0
                 or self.cmd < c.TRIM_MIN_CMD or abs(self.cmd - target) > 0.005
                 or abs(yaw) > 10.0 or abs(assist) >= c.ASSIST_MAX):
             self._steady_target = None
@@ -241,15 +274,14 @@ class CarController:
         else:
             out.tracking = "hold"
             out.assist = self._heading_pid(yaw_rate, dt)
+            self._step_right_boost(target, yaw_rate, out.assist, dt)
+            out.right_boost = self._right_boost
             self._learn_trim(target, yaw_rate, out.assist, dt)
         if out.tracking != "hold":
             self._reset_heading()
         out.steer = clamp(steer_in + out.assist, -1.0, 1.0)
         trim = self.alignment.offsets[self.level]
-        # Right drift is a negative heading error. Only reinforce a leftward
-        # correction while driving. At the cap the mixer reduces the left side.
-        if target > 0 and out.assist < 0:
-            out.right_boost = c.STRAIGHT_RIGHT_BOOST * clamp(-self.heading / c.RIGHT_BOOST_DEG, 0, 1)
+        # Apply the step before limiting. At the cap the mixer reduces the left side.
         out.motor_left, out.motor_right = mix_differential(
             self.cmd, out.steer, c.DIFFERENTIAL_GAIN, cap,
             c.LEFT_MOTOR_TRIM * (1.0 + min(trim, 0.0)),

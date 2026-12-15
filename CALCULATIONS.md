@@ -56,9 +56,14 @@ tL = LEFT_MOTOR_TRIM  × (1 + min(b, 0))
 tR = RIGHT_MOTOR_TRIM × (1 - max(b, 0)) × (1 + right_boost)
 ```
 
-When heading hold requests leftward steering with R2 pressed, the extra
-right-side factor is `STRAIGHT_RIGHT_BOOST × clamp(-heading / RIGHT_BOOST_DEG, 0, 1)`.
-Otherwise it is zero. The normal mixer applies its common scale after this
+During automatic heading hold, the driver adds 0.05 to `right_boost` for
+each 0.50 s of sustained right yaw and subtracts 0.05 for sustained left yaw.
+The value stays between 0 and 0.10. The current and filtered rates must agree
+on direction, filtered magnitude must reach 0.5°/s, and PID steering must
+oppose the drift. A throttle ramp or raw rate above 30°/s interrupts the
+timer. When yaw settles, the current step stays in effect until the end
+of the straight. Persistent trim learning pauses while a right step is
+pending or active. The normal mixer applies its common scale after this
 adjustment. All three PID gains use a multiplier of
 `1 + (LOW_SPEED_PID_GAIN - 1) × max(0, 1 - 2 × u)`, where `u` is base throttle.
 The steering limit stays the same at every speed.

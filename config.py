@@ -38,8 +38,10 @@ ESC_START_DEADBAND = 0.02   # below this command, send ESC_MIN_US
 DIFFERENTIAL_GAIN = 0.60    # starting tuning value, NOT calculated from mass
 LEFT_MOTOR_TRIM = 1.00
 RIGHT_MOTOR_TRIM = 1.00    # pulls LEFT with assist off -> reduce slightly
-STRAIGHT_RIGHT_BOOST = 0.02  # max extra right-side multiplier for measured right drift
-RIGHT_BOOST_DEG = 1.0        # reach the full boost at this much right heading error
+RIGHT_BOOST_STEP = 0.05      # +5 percentage points of the right multiplier per step
+RIGHT_BOOST_MAX = 0.10       # two steps, always subject to the selected throttle cap
+RIGHT_BOOST_INTERVAL = 0.50  # continuous drift required for EACH step, seconds
+RIGHT_DRIFT_DPS = 0.5        # minimum filtered yaw rate in degrees per second
 
 # Each speed preset has an additional signed trim. Positive reduces the right.
 TRIM_STEP = 0.01           # one percentage point per D-pad tap

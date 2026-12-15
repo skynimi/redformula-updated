@@ -196,12 +196,20 @@ enable driving.
 
 The gyro test and the driver both invert X and Y once. Z is unchanged.
 With the board flat, the car uses Z for yaw. A right turn should give
-negative yaw. While the stick is centred, a rightward heading error adds up
-to **2% of the right motor command** before the preset cap. This rises
-gradually to 2% at one degree of error. It only reinforces a leftward
-correction with R2 pressed. At the cap the mixer can reduce the left
-command while keeping the right at the limit. A straight, balanced car
-gets no extra bias at zero heading error.
+negative yaw. With automatic trim enabled, hold R2 steady and centre the
+stick. Every 0.5 seconds of sustained right drift increases the right motor
+correction by **5 percentage points**, from 0% to 5% to a maximum of 10%.
+The correction holds when yaw settles. Sustained left drift steps it back
+down. For example, a 20% right command becomes 21% at the first step and
+22% at the second, before the preset cap. At the cap the mixer can reduce
+the left command while keeping the right at the limit.
+
+**Steering takes priority.** Moving the stick outside the deadzone clears the
+step and gyro assist immediately. Centring it starts a new heading hold.
+Releasing R2, L2 braking, losing the gyro or pad, changing presets or adjusting
+trim also clears the step. The step only lasts for the current straight and
+is never written to disk. D-pad Left or Right selects manual trim and turns off
+automatic steps for that preset. Press D-pad Up to resume automatic correction.
 
 #### Check the correction without powering the motors
 
@@ -215,11 +223,12 @@ git pull --ff-only && python3 test_logic.py && sudo python3 main.py --dry-run
 
 Wait for calibration and release both triggers. Check for `[PREVIEW]`.
 This mode reads the real controller and gyro without opening PWM or saving
-trim changes. Hold R2 about a third down in green, centre the stick and
-rotate the chassis slightly to the right by hand. Look for `track=hold`,
-negative `yaw` during rotation, negative `assist` and a positive `Rboost`.
-With neutral trims, R should exceed L. Release R2 and press L2 to clear
-the heading before checking the other direction. Press Ctrl+C to exit.
+trim changes. Select automatic trim with D-pad Up. Hold R2 about a third
+down in green, centre the stick and rotate the chassis slowly to the right
+by hand for just over a second. Look for `track=hold`, negative `yaw` and
+`Rboost` rising to 5% then 10%. Hold the car still to see the correction
+stay in place. Move the stick left or right to see `track=steering` with
+zero boost and assist. Press Ctrl+C to exit.
 
 If `track=steering` appears while the stick is centred, check the raw
 `stick` reading against `STICK_DEADZONE`. If `track=no-imu` appears, check
@@ -252,7 +261,8 @@ All drive commands stay within the active preset cap.
 
 By default, heading hold starts above 3% base command. Learning requires
 at least 0.50 seconds of steady straight drive at 3.5% base command or more.
-It pauses on high yaw, saturated assist or an invalid gyro reading.
+It pauses on high yaw, saturated assist, an invalid gyro reading or while
+a right correction is building or held.
 The adjustment is limited to one percentage point per second
 and 10% total per preset. Learning cannot distinguish motor imbalance from
 a sloping surface, tyre slip or gyro bias. Reset a bad correction with Down.
@@ -293,7 +303,8 @@ All settings live in `config.py`.
 |---|---|
 | `DIFFERENTIAL_GAIN = 0.60` | At full stick, raw commands have ratio 1.6:0.4 (4:1). Initial tuning choice, not derived from mass |
 | `LEFT_MOTOR_TRIM`, `RIGHT_MOTOR_TRIM` | Global motor multipliers applied in addition to the per-preset D-pad trim. Leave both at 1.00 for a fresh alignment. |
-| `STRAIGHT_RIGHT_BOOST`, `RIGHT_BOOST_DEG` | Maximum right-side increase and the rightward heading error that reaches it. Set the boost to 0 to restore symmetric correction. |
+| `RIGHT_BOOST_STEP`, `RIGHT_BOOST_MAX` | Right multiplier step and cap. Set the cap to 0 to disable the steps. |
+| `RIGHT_DRIFT_DPS`, `RIGHT_BOOST_INTERVAL` | Minimum filtered yaw rate (0.5°/s) and continuous drift duration (0.5 s) for each step. |
 | `LOW_SPEED_PID_GAIN` | Multiplier at low drive. Fades to 1 at 50% base command. Set to 1 for fixed gains. |
 | `ASSIST_MIN_SPEED`, `TRIM_MIN_CMD` | Minimum base throttle for heading hold and learning. These are command fractions, independent of the selected preset. |
 | `TRIM_STEP`, `TRIM_LIMIT` | Manual step and maximum per-preset reduction |
