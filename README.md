@@ -209,12 +209,21 @@ commands, and ESC response/load can change the actual speed ratio at any power.
 
 ## Autostart (after successful manual tests)
 
-On the Raspberry Pi, run these commands once from the folder containing
-`main.py`. The installer detects this folder and enables the existing
-`f1car.service` for the next boot. No login or terminal is required at boot.
+### Enable autostart
+
+On the Raspberry Pi, open the project folder containing `main.py`. If you
+cloned the repository with Git, update it first. Skip this step for a ZIP
+download.
 
 ```bash
-sudo /usr/bin/python3 setup_autostart.py
+git pull --ff-only
+```
+
+Run the installer once. It detects the project folder and enables
+`f1car.service` to run `main.py` at every boot without a login.
+
+```bash
+sudo python3 setup_autostart.py
 systemctl is-enabled f1car
 ```
 
@@ -223,20 +232,40 @@ replacing a different service file. It does not start or restart the driver.
 The service runs the code in this folder as root, so restrict write access to
 trusted users. Rerun the installer if you move the folder.
 
-For the first reboot, disconnect motor power and keep the car still for gyro
-calibration. After boot, check the service and its logs with these commands.
+### Reboot and check status
+
+Once the command above prints `enabled`, **disconnect motor power** for the
+first reboot. Keep the car still during startup for gyro calibration.
 
 ```bash
-systemctl status f1car
+sudo reboot
+```
+
+After the Pi restarts, reconnect over SSH or open a terminal. Look for
+`active (running)` in the service status. Press `q` to exit the status view.
+
+```bash
+sudo systemctl status f1car
 sudo journalctl -u f1car -b -n 30
 ```
 
-Stop the service with `sudo systemctl stop f1car` before running any manual
-motor tests or another copy of `main.py`. To stop it and disable future
-autostart, run `sudo systemctl disable --now f1car`.
+### Stop or disable autostart
 
-The service runs `emergency_stop.py` after
-exit and may restart after failure; restarting always requires neutral triggers.
+Before manual motor tests or running another copy of `main.py`, stop the
+service for this boot.
+
+```bash
+sudo systemctl stop f1car
+```
+
+To stop it now and disable automatic startup on future boots, run
+
+```bash
+sudo systemctl disable --now f1car
+```
+
+The service runs `emergency_stop.py` after exit and may restart after failure.
+Restarting always requires neutral triggers.
 The stop helper attempts both ESCs independently, even if one output fails.
 It cannot guarantee a stopped vehicle or recover from hardware/power failure.
 
